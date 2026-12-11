@@ -327,3 +327,132 @@ input:focus, select:focus, textarea:focus { outline: 2px solid var(--primary); o
 .resume-main { flex: 1; min-width: 0; }
 .resume-name { font-size: 19px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .resume .play-btn { pointer-events: none; }
+
+/* =====================================================
+   עיצוב נקי (גרסה 1.4) – רשימות בכרטיס אחד, פחות צבעים
+   ===================================================== */
+
+.invisible { visibility: hidden; }
+.text-btn {
+  min-width: 64px; height: 40px; border: 0; background: transparent; cursor: pointer;
+  color: var(--primary); font-size: 17px; font-family: inherit; text-align: left; padding: 0 4px;
+}
+.text-btn.on { font-weight: 700; }
+.topbar .back { width: 64px; text-align: right; }
+
+/* רשימה בתוך כרטיס אחד, עם קווים דקים בין השורות */
+.card.list { padding: 0; overflow: hidden; }
+.card.list > * + * { border-top: 1px solid var(--line); }
+
+.group-title {
+  display: flex; align-items: center; gap: 8px;
+  margin: 22px 6px 8px; font-size: 15px; font-weight: 700; color: var(--muted);
+}
+.group-title .g-count { font-weight: 500; font-size: 14px; }
+.hint { margin: -2px 6px 8px; font-size: 14px; color: var(--warn); }
+
+/* שורת לקוח */
+.crow { display: flex; align-items: center; gap: 12px; padding: 10px 12px 10px 16px; }
+.crow .cc-main { flex: 1; min-width: 0; padding: 4px 0; }
+.crow .cc-name { font-size: 18px; }
+.crow .cc-sub { font-size: 14px; }
+.crow .play-btn { width: 52px; height: 52px; box-shadow: none; }
+.crow .play-btn svg { width: 22px; height: 22px; }
+.crow.running { background: #16a34a10; }
+
+/* שורת משימה */
+.trow { display: flex; align-items: center; gap: 12px; padding: 10px 12px 10px 14px; }
+.trow .check { flex: none; width: 26px; height: 26px; border-radius: 50%; border: 2px solid var(--line);
+  background: transparent; color: #fff; font-size: 14px; cursor: pointer; display: grid; place-items: center; }
+.trow .check.on { background: var(--primary); border-color: var(--primary); }
+.trow .t-main { flex: 1; min-width: 0; cursor: pointer; padding: 4px 0; }
+.trow .t-name { font-size: 17px; overflow-wrap: anywhere; }
+.trow.done .t-name { text-decoration: line-through; color: var(--muted); }
+.trow.running { background: #16a34a10; }
+.t-meta { font-size: 13.5px; color: var(--muted); margin-top: 2px; display: flex; flex-wrap: wrap; align-items: center; }
+.t-meta .dot { margin: 0 6px; opacity: .6; }
+.hi { color: var(--stop); font-weight: 800; margin-left: 6px; }
+.m-doing { color: var(--primary); }
+.m-wait { color: var(--warn); }
+.m-wait.strong { font-weight: 700; }
+.m-due.overdue { color: var(--stop); font-weight: 700; }
+.m-due.soon { color: var(--warn); font-weight: 600; }
+
+/* כפתור הפעלה קטן ושקט */
+.mini-play {
+  flex: none; width: 40px; height: 40px; border-radius: 50%; border: 0; cursor: pointer;
+  background: #16a34a1f; color: var(--go); display: grid; place-items: center;
+}
+.mini-play svg { width: 17px; height: 17px; fill: currentColor; }
+.mini-play.running { background: var(--stop); color: #fff; }
+
+/* "המשך מאיפה שהפסקת" – שורה אחת */
+.resume {
+  display: flex; align-items: center; gap: 12px; width: 100%; text-align: right;
+  background: var(--card); border: 0; border-radius: var(--radius); padding: 12px 14px;
+  margin-bottom: 12px; font-family: inherit; color: var(--text); cursor: pointer; box-shadow: 0 1px 2px #0000000d;
+}
+.resume .mini-play { pointer-events: none; background: var(--go); color: #fff; }
+.resume-main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.resume-k { font-size: 13px; color: var(--muted); }
+.resume-name { font-size: 17px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* שורת הפניה למשימות */
+.peek {
+  display: flex; align-items: center; gap: 0; flex-wrap: wrap;
+  padding: 10px 14px; margin-bottom: 12px; border-radius: var(--radius);
+  background: var(--card); font-size: 15px; box-shadow: 0 1px 2px #0000000d;
+}
+.peek .dot { margin: 0 8px; color: var(--muted); }
+.peek .p-late { color: var(--stop); font-weight: 600; }
+.peek .chev { margin-right: auto; color: var(--muted); font-size: 22px; line-height: 1; }
+
+/* תזכורת גיבוי – שורה אחת */
+.banner {
+  display: flex; align-items: center; gap: 10px; padding: 8px 8px 8px 14px; margin-bottom: 12px;
+  border-radius: var(--radius); background: var(--warn-soft); border: 0; font-size: 15px;
+}
+.banner .b-text { flex: 1; }
+.x-btn { border: 0; background: transparent; color: var(--muted); font-size: 18px; width: 36px; height: 36px; cursor: pointer; }
+
+/* מסך לקוח: טיימר קטן יותר + לשוניות */
+.big-timer { padding: 6px 0 4px; }
+.big-btn { width: 150px; height: 150px; gap: 4px; box-shadow: 0 8px 24px #16a34a40; }
+.big-btn.running { box-shadow: 0 8px 24px #dc262640; }
+.big-btn svg { width: 40px; height: 40px; }
+.big-btn .big-label { font-size: 18px; }
+.big-btn .big-time { font-size: 24px; }
+.big-caption { margin-top: 10px; font-size: 15px; }
+.seg.tabs { margin: 14px 0 14px; }
+.seg.tabs button {
+  flex: 1; border: 0; background: transparent; font-family: inherit; font-size: 15px; color: var(--text);
+  padding: 9px 4px; border-radius: 9px; cursor: pointer;
+}
+.seg.tabs button.on { background: var(--card); color: var(--primary); font-weight: 700; box-shadow: 0 1px 3px #0000001f; }
+
+.inline-add { margin-bottom: 12px; }
+.log-row { padding: 12px 14px; }
+.log-row .dur { font-size: 17px; }
+.info-row { display: flex; justify-content: space-between; gap: 12px; padding: 12px 14px; }
+.contact { margin-bottom: 12px; }
+.c-notes { white-space: pre-wrap; }
+.danger-text { color: var(--stop); }
+.empty.small { padding: 24px 12px; }
+
+.done-group summary { padding: 14px 6px 8px; font-size: 15px; }
+
+/* טופס משימה – חלק מתקפל */
+details.more { border-top: 1px solid var(--line); padding-top: 4px; margin-top: 4px; }
+details.more > summary {
+  list-style: none; cursor: pointer; padding: 12px 0; color: var(--primary); font-weight: 600;
+}
+details.more > summary::-webkit-details-marker { display: none; }
+details.more[open] > summary { margin-bottom: 6px; }
+
+/* מספר על לשונית המשימות */
+.tabbar a { position: relative; }
+.tab-badge {
+  position: absolute; top: 6px; left: calc(50% - 26px); min-width: 18px; height: 18px; padding: 0 5px;
+  border-radius: 9px; background: var(--stop); color: #fff; font-size: 11px; font-weight: 700;
+  display: grid; place-items: center;
+}

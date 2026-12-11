@@ -257,3 +257,34 @@ input:focus, select:focus, textarea:focus { outline: 2px solid var(--primary); o
 }
 .del-btn svg { width: 22px; height: 22px; fill: currentColor; }
 .del-btn:active { background: var(--stop-soft); color: var(--stop); }
+
+/* ===== תאריכי יעד ועדיפות ===== */
+:root { --warn: #d97706; --warn-soft: #fef3c7; }
+@media (prefers-color-scheme: dark) { :root { --warn: #fbbf24; --warn-soft: #78350f55; } }
+.badges { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px; }
+.badges:empty { display: none; }
+.due, .pri { display: inline-block; border-radius: 999px; padding: 1px 10px; font-size: 13px; font-weight: 600; }
+.due.overdue { background: var(--stop-soft); color: var(--stop); }
+.due.soon { background: var(--warn-soft); color: var(--warn); }
+.due.later { background: var(--line); color: var(--muted); }
+.pri.high { background: var(--stop-soft); color: var(--stop); }
+.pri.low { background: var(--line); color: var(--muted); font-weight: 500; }
+.section-title .count {
+  background: var(--stop); color: #fff; border-radius: 999px; min-width: 26px; height: 26px;
+  display: grid; place-items: center; font-size: 14px; padding: 0 8px;
+}
+
+/* בחירת עדיפות (כפתורים צמודים) */
+.seg { display: flex; background: var(--bg); border: 1px solid var(--line); border-radius: 12px; padding: 3px; }
+.seg label { flex: 1; }
+.seg input { position: absolute; opacity: 0; pointer-events: none; }
+.seg span { display: block; text-align: center; padding: 11px 4px; border-radius: 9px; font-size: 16px; cursor: pointer; }
+.seg input:checked + span { background: var(--card); color: var(--primary); font-weight: 700; box-shadow: 0 1px 3px #0000001f; }
+
+/* תזכורת לגיבוי */
+.banner { background: var(--warn-soft); border: 1px solid var(--warn); }
+
+/* פרטי קשר */
+.contact .btn-row .btn { flex: 1; }
+.c-notes { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 15px; }
+.ltr-input { direction: ltr; text-align: right; }

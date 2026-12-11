@@ -1,6 +1,6 @@
 // Service Worker: שומר עותק של קבצי האפליקציה כדי שתיפתח גם בלי אינטרנט.
 // כשיש אינטרנט – תמיד בודק מול השרת אם יש גרסה חדשה (ולא משתמש בעותק ישן).
-const CACHE = 'work-hours-v3';
+const CACHE = 'work-hours-v4';
 const ASSETS = [
   './', './index.html', './style.css', './app.js', './manifest.webmanifest',
   './icons/apple-touch-icon.png', './icons/icon-192.png', './icons/icon-512.png', './icons/favicon-32.png',
@@ -24,7 +24,15 @@ self.addEventListener('activate', (e) => {
 
 self.addEventListener('fetch', (e) => {
   const req = e.request;
-  if (req.method !== 'GET' || new URL(req.url).origin !== location.origin) return;
+  const url = new URL(req.url);
+  if (req.method !== 'GET' || url.origin !== location.origin) return;
+  // אירוע ליומן: האפליקציה שולחת את תוכן הקובץ בכתובת, ואנחנו מחזירים אותו כקובץ יומן
+  if (url.pathname.endsWith('/event.ics')) {
+    e.respondWith(new Response(url.searchParams.get('d') || '', {
+      headers: { 'Content-Type': 'text/calendar; charset=utf-8', 'Content-Disposition': 'inline; filename="task.ics"' },
+    }));
+    return;
+  }
   e.respondWith(
     fetch(req, { cache: 'no-cache' }) // no-cache = לבדוק מול השרת בכל פעם
       .then((res) => {

@@ -4,17 +4,18 @@
  * כל הנתונים נשמרים בטלפון (localStorage) תחת המפתח STORAGE_KEY.
  *
  * מבנה הנתונים:
- *   clients: [{ id, name, rate (מחיר לשעה או null) }]
- *   tasks:   [{ id, clientId, name, done }]
+ *   clients: [{ id, name, rate (מחיר לשעה או null), phone, email, notes }]
+ *   tasks:   [{ id, clientId, name, done, due "YYYY-MM-DD"|null, dueTime "HH:MM"|null, priority high|normal|low }]
  *   entries: [{ id, clientId, taskId|null, date "YYYY-MM-DD", sec (משך בשניות), note }]
- *   timer:   { clientId, taskId|null, startedAt (זמן התחלה) } או null
+ *   timer:   { clientId, taskId|null, startedAt (זמן התחלה), snoozeUntil } או null
+ *   meta:    { lastBackupAt, backupSnoozeUntil, badge } – הגדרות ותזכורות
  *
  * הטיימר שומר רק את שעת ההתחלה, ולכן הוא "ממשיך לספור" גם כשהאפליקציה סגורה:
  * בכל פתיחה מחשבים כמה זמן עבר מאז.
  */
 
 const STORAGE_KEY = 'work-hours-data-v1';
-const APP_VERSION = '1.1.1';
+const APP_VERSION = '1.2.0';
 
 /* ---------- כלי עזר ---------- */
 const $ = (sel, el = document) => el.querySelector(sel);
@@ -25,6 +26,10 @@ const pad = (n) => String(n).padStart(2, '0');
 const dateStr = (d = new Date()) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 const monthOf = (ds) => ds.slice(0, 7);
 const parseDate = (ds) => { const [y, m, d] = ds.split('-').map(Number); return new Date(y, m - 1, d); };
+const isDate = (v) => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v);
+const isTime = (v) => typeof v === 'string' && /^\d{2}:\d{2}$/.test(v);
+const DAY_MS = 86400000;
+const daysUntil = (ds) => Math.round((parseDate(ds) - parseDate(dateStr())) / DAY_MS);
 
 function toNum(v) {
   if (v === null || v === undefined || String(v).trim() === '') return null;
@@ -60,7 +65,9 @@ const ICON_TRASH = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 3h6l
 const ICON_STOP = '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="2.5"/></svg>';
 
 /* ---------- שמירה וטעינה ---------- */
-function emptyData() { return { version: 1, clients: [], tasks: [], entries: [], timer: null }; }
+function emptyMeta() { return { lastBackupAt: Date.now(), backupSnoozeUntil: 0, badge: false }; }
+function emptyData() { return { version: 1, clients: [], tasks: [], entries: [], timer: null, meta: emptyMeta() }; }
+const PRIORITIES = { high: { label: 'גבוהה', rank: 0 }, normal: { label: 'רגילה', rank: 1 }, low: { label: 'נמוכה', rank: 2 } };
 
 /** מנקה ובודק נתונים (גם בטעינה וגם בשחזור מגיבוי) */
 function normalize(d) {
@@ -68,11 +75,18 @@ function normalize(d) {
   if (!d || typeof d !== 'object') return out;
   out.clients = (Array.isArray(d.clients) ? d.clients : [])
     .filter((c) => c && c.id && typeof c.name === 'string')
-    .map((c) => ({ id: String(c.id), name: c.name, rate: toNum(c.rate) }));
+    .map((c) => ({
+      id: String(c.id), name: c.name, rate: toNum(c.rate),
+      phone: String(c.phone || ''), email: String(c.email || ''), notes: String(c.notes || ''),
+    }));
   const clientIds = new Set(out.clients.map((c) => c.id));
   out.tasks = (Array.isArray(d.tasks) ? d.tasks : [])
     .filter((t) => t && t.id && clientIds.has(String(t.clientId)))
-    .map((t) => ({ id: String(t.id), clientId: String(t.clientId), name: String(t.name || ''), done: !!t.done }));
+    .map((t) => ({
+      id: String(t.id), clientId: String(t.clientId), name: String(t.name || ''), done: !!t.done,
+      due: isDate(t.due) ? t.due : null, dueTime: isTime(t.dueTime) ? t.dueTime : null,
+      priority: PRIORITIES[t.priority] ? t.priority : 'normal',
+    }));
   const taskIds = new Set(out.tasks.map((t) => t.id));
   out.entries = (Array.isArray(d.entries) ? d.entries : [])
     .filter((e) => e && e.id && clientIds.has(String(e.clientId)) && /^\d{4}-\d{2}-\d{2}$/.test(e.date) && Number(e.sec) > 0)
@@ -84,8 +98,17 @@ function normalize(d) {
     }));
   const t = d.timer;
   if (t && clientIds.has(String(t.clientId)) && Number(t.startedAt) > 0) {
-    out.timer = { clientId: String(t.clientId), taskId: taskIds.has(String(t.taskId)) ? String(t.taskId) : null, startedAt: Number(t.startedAt) };
+    out.timer = {
+      clientId: String(t.clientId), taskId: taskIds.has(String(t.taskId)) ? String(t.taskId) : null,
+      startedAt: Number(t.startedAt), snoozeUntil: Number(t.snoozeUntil) || 0,
+    };
   }
+  const m = d.meta && typeof d.meta === 'object' ? d.meta : {};
+  out.meta = {
+    lastBackupAt: Number(m.lastBackupAt) || Date.now(),
+    backupSnoozeUntil: Number(m.backupSnoozeUntil) || 0,
+    badge: !!m.badge,
+  };
   return out;
 }
 
@@ -116,6 +139,39 @@ const amountFor = (sec, rate) => (rate ? (sec / 3600) * rate : null);
 const sortedClients = () => [...S.clients].sort((a, b) => a.name.localeCompare(b.name, 'he'));
 const timerElapsed = () => (S.timer ? (Date.now() - S.timer.startedAt) / 1000 : 0);
 
+/** סדר משימות: פתוחות קודם, אחר כך לפי עדיפות, ואז לפי תאריך יעד */
+function taskSort(a, b) {
+  return (a.done - b.done)
+    || (PRIORITIES[a.priority].rank - PRIORITIES[b.priority].rank)
+    || ((a.due || '9999') .localeCompare(b.due || '9999'))
+    || a.name.localeCompare(b.name, 'he');
+}
+
+/** מצב תאריך היעד של משימה: באיחור / היום / מחר / בעוד X ימים */
+function dueInfo(t) {
+  if (!t.due || t.done) return null;
+  const diff = daysUntil(t.due);
+  const time = t.dueTime ? ` ${t.dueTime}` : '';
+  if (diff < 0) return { diff, cls: 'overdue', label: diff === -1 ? 'באיחור של יום' : `באיחור של ${-diff} ימים` };
+  if (diff === 0) return { diff, cls: 'soon', label: `היום${time}` };
+  if (diff === 1) return { diff, cls: 'soon', label: `מחר${time}` };
+  if (diff < 7) return { diff, cls: 'later', label: `בעוד ${diff} ימים` };
+  const [, mm, dd] = t.due.split('-');
+  return { diff, cls: 'later', label: `עד ${Number(dd)}/${Number(mm)}` };
+}
+
+function taskBadges(t) {
+  const di = dueInfo(t);
+  const pr = t.priority !== 'normal' && !t.done ? `<span class="pri ${t.priority}">${t.priority === 'high' ? '‼️ דחוף' : 'נמוכה'}</span>` : '';
+  return (di ? `<span class="due ${di.cls}">📅 ${esc(di.label)}</span>` : '') + pr;
+}
+
+/** משימות פתוחות שהיעד שלהן עבר או בשבוע הקרוב */
+const urgentTasks = () => S.tasks
+  .filter((t) => !t.done && t.due && daysUntil(t.due) <= 7)
+  .sort((a, b) => a.due.localeCompare(b.due) || PRIORITIES[a.priority].rank - PRIORITIES[b.priority].rank);
+const lateCount = () => S.tasks.filter((t) => !t.done && t.due && daysUntil(t.due) <= 0).length;
+
 /* ---------- טיימר ---------- */
 function isRunning(clientId, taskId) {
   if (!S.timer || S.timer.clientId !== clientId) return false;
@@ -132,7 +188,7 @@ function startTimer(clientId, taskId = null) {
 }
 
 /** עוצר את הטיימר ושומר רישום ביומן. מחזיר את הרישום שנוצר (או null). */
-function stopTimer({ silent = false } = {}) {
+function stopTimer({ silent = false, forgot = false } = {}) {
   const t = S.timer;
   if (!t) return null;
   const sec = Math.round((Date.now() - t.startedAt) / 1000);
@@ -147,7 +203,7 @@ function stopTimer({ silent = false } = {}) {
     render();
     if (entry) {
       toast(`נשמרו ${fmtDur(sec)} שעות ביומן`);
-      openEntryForm(entry.id, { afterTimer: true }); // אפשרות להוסיף תיאור
+      openEntryForm(entry.id, { afterTimer: true, forgot }); // אפשרות להוסיף תיאור / לתקן משך
     } else {
       toast('פחות מ-30 שניות – לא נשמר');
     }
@@ -209,6 +265,7 @@ function render() {
   $$('.tabbar a').forEach((a) => a.classList.toggle('active', a.dataset.tab === tab));
   renderTimerBar();
   tick();
+  updateBadge();
 }
 
 function renderTimerBar() {
@@ -261,7 +318,45 @@ function viewHome() {
         </button>
       </div>`;
   }).join('');
-  return `${cards}<button class="btn primary block" data-act="add-client" style="margin-top:6px">+ לקוח חדש</button>`;
+  return backupBanner() + urgentSection() +
+    `<div class="section-title" ${urgentTasks().length ? '' : 'style="margin-top:0"'}><span>לקוחות</span></div>` +
+    `${cards}<button class="btn primary block" data-act="add-client" style="margin-top:6px">+ לקוח חדש</button>`;
+}
+
+/** תזכורת לגיבוי – אם עבר שבוע מהגיבוי האחרון */
+function backupBanner() {
+  const now = Date.now();
+  if (!S.entries.length || now - S.meta.lastBackupAt < 7 * DAY_MS || now < S.meta.backupSnoozeUntil) return '';
+  const days = Math.floor((now - S.meta.lastBackupAt) / DAY_MS);
+  return `
+    <div class="card banner">
+      <div>💾 <b>הגיע הזמן לגבות</b><div class="small">עברו ${days} ימים מהגיבוי האחרון. הנתונים שמורים רק בטלפון.</div></div>
+      <div class="btn-row" style="margin-top:10px">
+        <button class="btn small primary" data-act="backup">גיבוי עכשיו</button>
+        <button class="btn small ghost" data-act="snooze-backup">אחר כך</button>
+      </div>
+    </div>`;
+}
+
+/** "מה דחוף" – משימות באיחור ולשבוע הקרוב, מכל הלקוחות */
+function urgentSection() {
+  const list = urgentTasks();
+  if (!list.length) return '';
+  const rows = list.map((t) => {
+    const c = getClient(t.clientId);
+    const run = isRunning(t.clientId, t.id);
+    return `
+      <div class="card task-row ${run ? 'running' : ''}">
+        <button class="check" data-act="toggle-done" data-id="${esc(t.id)}" aria-label="סימון כבוצע"></button>
+        <a class="t-main" href="#/client/${encodeURIComponent(t.clientId)}">
+          <div class="t-name">${esc(t.name)}</div>
+          <div class="muted small">${esc(c ? c.name : '')}</div>
+          <div class="badges">${taskBadges(t)}</div>
+        </a>
+        <button class="play-btn sm ${run ? 'running' : ''}" data-act="toggle-task" data-id="${esc(t.id)}" aria-label="${run ? 'עצירה' : 'הפעלה'}">${run ? ICON_STOP : ICON_PLAY}</button>
+      </div>`;
+  }).join('');
+  return `<div class="section-title" style="margin-top:0"><span>🔔 מה דחוף</span><span class="count">${list.length}</span></div>${rows}`;
 }
 
 /* ---------- מסך: לקוח ---------- */
@@ -272,7 +367,7 @@ function viewClient(c) {
   const totalSec = sumSec(entries);
   const running = isRunning(c.id);
   const runTask = running && S.timer.taskId ? getTask(S.timer.taskId) : null;
-  const tasks = clientTasks(c.id).sort((a, b) => a.done - b.done);
+  const tasks = clientTasks(c.id).sort(taskSort);
 
   const bigBtn = `
     <div class="big-timer">
@@ -293,6 +388,19 @@ function viewClient(c) {
     <div class="muted small" style="margin:8px 4px 0">${c.rate ? `מחיר לשעה: ${money(c.rate)}` : 'לא הוגדר מחיר לשעה'} ·
       <a href="#" data-act="edit-client" data-id="${esc(c.id)}" style="color:var(--primary)">עריכת לקוח</a></div>`;
 
+  // פרטי קשר והערות
+  const tel = c.phone.replace(/[^\d+]/g, '');
+  const wa = tel.replace(/^\+/, '').replace(/^0/, '972');
+  const contact = (c.phone || c.email || c.notes) ? `
+    <div class="section-title"><span>פרטי קשר</span></div>
+    <div class="card contact stack">
+      ${c.phone ? `<div class="btn-row">
+          <a class="btn small" href="tel:${esc(tel)}">📞 ${esc(c.phone)}</a>
+          <a class="btn small" href="https://wa.me/${esc(wa)}" target="_blank" rel="noopener">💬 וואטסאפ</a></div>` : ''}
+      ${c.email ? `<a class="btn small block" href="mailto:${esc(c.email)}">✉️ <span class="ltr">${esc(c.email)}</span></a>` : ''}
+      ${c.notes ? `<div class="c-notes">${esc(c.notes)}</div>` : ''}
+    </div>` : '';
+
   const taskRows = tasks.map((t) => {
     const tSec = sumSec(entries.filter((e) => e.taskId === t.id));
     const tRun = isRunning(c.id, t.id);
@@ -302,6 +410,7 @@ function viewClient(c) {
         <div class="t-main" data-act="edit-task" data-id="${esc(t.id)}">
           <div class="t-name">${esc(t.name)}</div>
           <div class="muted small">${tRun ? `<b style="color:var(--go)">פועל <span class="js-elapsed ltr num"></span></b>` : `<span class="num">${fmtDur(tSec)}</span> שעות`}</div>
+          <div class="badges">${taskBadges(t)}</div>
         </div>
         <button class="del-btn" data-act="delete-task" data-id="${esc(t.id)}" aria-label="מחיקת משימה">${ICON_TRASH}</button>
         <button class="play-btn sm ${tRun ? 'running' : ''}" data-act="toggle-task" data-id="${esc(t.id)}" aria-label="${tRun ? 'עצירה' : 'הפעלה'}">${tRun ? ICON_STOP : ICON_PLAY}</button>
@@ -314,7 +423,8 @@ function viewClient(c) {
       <input name="name" placeholder="משימה חדשה…" autocomplete="off" enterkeyhint="done">
       <button class="btn primary" type="submit">הוספה</button>
     </form>
-    <div style="margin-top:12px">${taskRows || '<p class="muted small" style="margin:4px">אין משימות עדיין. משימות הן אופציונליות.</p>'}</div>`;
+    <div style="margin-top:12px">${taskRows || '<p class="muted small" style="margin:4px">אין משימות עדיין. משימות הן אופציונליות.</p>'}</div>
+    ${tasks.length ? '<p class="muted small" style="margin:4px">💡 לחיצה על שם משימה – תאריך יעד, עדיפות והוספה ליומן</p>' : ''}`;
 
   // יומן – מקובץ לפי תאריך, מהחדש לישן
   const sorted = [...entries].sort((a, b) => (b.date.localeCompare(a.date)) || (b.createdAt - a.createdAt));
@@ -346,7 +456,7 @@ function viewClient(c) {
       <button class="btn danger" data-act="delete-client" data-id="${esc(c.id)}">🗑 מחיקת לקוח</button>
     </div>`;
 
-  return bigBtn + stats + tasksSection + logSection + manage;
+  return bigBtn + stats + contact + tasksSection + logSection + manage;
 }
 
 /* ---------- מסך: סיכום ---------- */
@@ -403,7 +513,9 @@ function viewSettings() {
       <b>גיבוי</b>
       <p class="muted small" style="margin:0">שומר את כל הנתונים לקובץ. מומלץ לגבות מדי פעם ולשמור את הקובץ ב-iCloud / בקבצים / במייל.</p>
       <button class="btn primary block" data-act="backup">💾 גיבוי לקובץ</button>
+      <p class="muted small" style="margin:0">גיבוי אחרון: ${new Date(S.meta.lastBackupAt).toLocaleDateString('he-IL')}</p>
     </div>
+    ${badgeCard()}
     <div class="card stack">
       <b>שחזור</b>
       <p class="muted small" style="margin:0">טוען קובץ גיבוי. <b>שימו לב:</b> הנתונים הנוכחיים יוחלפו בנתוני הגיבוי.</p>
@@ -424,6 +536,41 @@ function viewSettings() {
       💡 באייפון: אם הוספתם את האפליקציה למסך הבית – השתמשו תמיד באייקון שבמסך הבית. ל-Safari ולאייקון יש אחסון נפרד.
     </div>
     <button class="btn danger block" data-act="wipe" style="margin-top:24px">מחיקת כל הנתונים</button>`;
+}
+
+function badgeCard() {
+  const supported = 'setAppBadge' in navigator;
+  return `
+    <div class="card stack">
+      <b>🔴 מספר על האייקון</b>
+      <p class="muted small" style="margin:0">מציג על אייקון האפליקציה במסך הבית כמה משימות באיחור או להיום.</p>
+      ${!supported
+        ? '<p class="small" style="margin:0">לא זמין כאן. באייפון זה עובד רק כשפותחים את האפליקציה מהאייקון שבמסך הבית.</p>'
+        : S.meta.badge
+          ? '<button class="btn block" data-act="badge-off">פעיל ✓ – לחצו לכיבוי</button>'
+          : '<button class="btn block" data-act="badge-on">הפעלה</button><p class="muted small" style="margin:0">האייפון יבקש אישור להתראות – זה נדרש כדי להציג את המספר.</p>'}
+    </div>`;
+}
+
+function updateBadge() {
+  if (!('setAppBadge' in navigator)) return;
+  const n = S.meta.badge ? lateCount() : 0;
+  (n ? navigator.setAppBadge(n) : navigator.clearAppBadge()).catch(() => {});
+}
+
+async function enableBadge() {
+  try {
+    if ('Notification' in window && Notification.permission !== 'granted') {
+      const p = await Notification.requestPermission();
+      if (p !== 'granted') {
+        alert('כדי להציג מספר על האייקון צריך לאשר התראות.\nאפשר לשנות זאת בהגדרות האייפון ← התראות ← שעות.');
+        return;
+      }
+    }
+    S.meta.badge = true;
+    save(); render();
+    toast(lateCount() ? `מוצג ${lateCount()} על האייקון` : 'פעיל. כרגע אין משימות באיחור');
+  } catch (e) { alert('לא ניתן להפעיל במכשיר הזה'); }
 }
 
 /* ---------- חלון קופץ ---------- */
@@ -458,6 +605,12 @@ function openClientForm(id) {
         <input name="name" required value="${esc(c?.name || '')}" autocomplete="off"></label>
       <label class="field"><span>מחיר לשעה ב-₪ (לא חובה)</span>
         <input name="rate" type="text" inputmode="decimal" value="${c?.rate ?? ''}" placeholder="למשל 150"></label>
+      <label class="field"><span>טלפון (לא חובה)</span>
+        <input name="phone" type="tel" inputmode="tel" value="${esc(c?.phone || '')}" placeholder="050-0000000" class="ltr-input"></label>
+      <label class="field"><span>אימייל (לא חובה)</span>
+        <input name="email" type="email" inputmode="email" autocapitalize="off" value="${esc(c?.email || '')}" class="ltr-input"></label>
+      <label class="field"><span>הערות (לא חובה)</span>
+        <textarea name="notes" rows="2" placeholder="כתובת, איש קשר, פרטים חשובים…">${esc(c?.notes || '')}</textarea></label>
       <div class="btn-row">
         <button type="button" class="btn" data-act="close">ביטול</button>
         <button type="submit" class="btn primary">שמירה</button>
@@ -473,8 +626,9 @@ function openClientForm(id) {
     const rateRaw = form.rate.value.trim();
     const rate = toNum(rateRaw);
     if (rateRaw && rate === null) { alert('המחיר לשעה צריך להיות מספר'); return; }
-    if (c) { c.name = name; c.rate = rate; }
-    else S.clients.push({ id: uid(), name, rate });
+    const extra = { phone: form.phone.value.trim(), email: form.email.value.trim(), notes: form.notes.value.trim() };
+    if (c) Object.assign(c, { name, rate }, extra);
+    else S.clients.push({ id: uid(), name, rate, ...extra });
     save();
     closeSheet();
     render();
@@ -489,6 +643,22 @@ function openTaskForm(id) {
     <h2>עריכת משימה</h2>
     <form data-form="task">
       <label class="field"><span>שם המשימה</span><input name="name" required value="${esc(t.name)}" autocomplete="off"></label>
+      <div class="field"><span class="muted small" style="display:block;margin-bottom:6px">עדיפות</span>
+        <div class="seg">
+          ${['high', 'normal', 'low'].map((k) => `<label><input type="radio" name="priority" value="${k}" ${t.priority === k ? 'checked' : ''}><span>${PRIORITIES[k].label}</span></label>`).join('')}
+        </div>
+      </div>
+      <div class="dur-inputs">
+        <label class="field"><span>תאריך יעד (לא חובה)</span><input name="due" type="date" value="${t.due || ''}"></label>
+        <label class="field"><span>שעה (לא חובה)</span><input name="dueTime" type="time" value="${t.dueTime || ''}"></label>
+      </div>
+      <div class="quick">
+        <button type="button" class="btn small" data-due="0">היום</button>
+        <button type="button" class="btn small" data-due="1">מחר</button>
+        <button type="button" class="btn small" data-due="7">בעוד שבוע</button>
+        <button type="button" class="btn small ghost" data-due="">ללא</button>
+      </div>
+      <button type="button" class="btn block" data-cal style="margin-bottom:14px">📅 הוספה ליומן של האייפון (עם תזכורת)</button>
       <div class="btn-row">
         <button type="button" class="btn" data-act="close">ביטול</button>
         <button type="submit" class="btn primary">שמירה</button>
@@ -496,14 +666,88 @@ function openTaskForm(id) {
       <button type="button" class="btn danger block" style="margin-top:14px" data-act="delete-task" data-id="${esc(t.id)}">מחיקת משימה</button>
     </form>`);
   const form = $('form', sheet);
+  $$('[data-due]', form).forEach((b) => b.addEventListener('click', () => {
+    form.due.value = b.dataset.due === '' ? '' : dateStr(new Date(Date.now() + Number(b.dataset.due) * DAY_MS));
+    if (b.dataset.due === '') form.dueTime.value = '';
+  }));
+  const apply = () => {
+    const name = form.name.value.trim();
+    if (!name) { alert('יש להזין שם למשימה'); return false; }
+    t.name = name;
+    t.priority = form.priority.value || 'normal';
+    t.due = form.due.value || null;
+    t.dueTime = t.due && form.dueTime.value ? form.dueTime.value : null;
+    save();
+    return true;
+  };
   form.addEventListener('submit', (ev) => {
     ev.preventDefault();
-    const name = form.name.value.trim();
-    if (!name) return;
-    t.name = name;
-    save(); closeSheet(); render();
+    if (apply()) { closeSheet(); render(); }
+  });
+  $('[data-cal]', form).addEventListener('click', () => {
+    if (!form.due.value) { alert('קודם בחרו תאריך יעד'); return; }
+    if (!apply()) return;
+    closeSheet(); render();
+    addToCalendar(t);
   });
 }
+
+/* ---------- הוספה ליומן (קובץ ics) ---------- */
+function icsText(s) { return String(s).replace(/\\/g, '\\\\').replace(/;/g, '\\;').replace(/,/g, '\\,').replace(/\r?\n/g, '\\n'); }
+/** שורות בקובץ ics מוגבלות ל-75 בתים – מפצלים שורות ארוכות (חשוב לעברית) */
+function icsFold(line) {
+  const enc = new TextEncoder();
+  let out = ''; let cur = ''; let bytes = 0;
+  for (const ch of line) {
+    const b = enc.encode(ch).length;
+    if (bytes + b > 73) { out += cur + '\r\n '; cur = ''; bytes = 1; }
+    cur += ch; bytes += b;
+  }
+  return out + cur;
+}
+function buildICS(t) {
+  const c = getClient(t.clientId);
+  const [hh, mi] = (t.dueTime || '09:00').split(':').map(Number);
+  const start = parseDate(t.due); start.setHours(hh, mi, 0, 0);
+  const end = new Date(start.getTime() + 30 * 60000);
+  const f = (d) => `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}T${pad(d.getHours())}${pad(d.getMinutes())}00`;
+  const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d{3}/, '');
+  const title = `${t.name}${c ? ' – ' + c.name : ''}`;
+  const alarm = (trigger) => ['BEGIN:VALARM', 'ACTION:DISPLAY', `DESCRIPTION:${icsText(title)}`, `TRIGGER:${trigger}`, 'END:VALARM'];
+  return [
+    'BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//work-hours//HE', 'CALSCALE:GREGORIAN', 'METHOD:PUBLISH',
+    'BEGIN:VEVENT', `UID:${t.id}@work-hours`, `DTSTAMP:${stamp}`, `DTSTART:${f(start)}`, `DTEND:${f(end)}`,
+    `SUMMARY:${icsText('⏰ ' + title)}`, `DESCRIPTION:${icsText('תאריך יעד למשימה (אפליקציית שעות עבודה)')}`,
+    ...alarm('-P1D'), ...alarm('PT0M'),
+    'END:VEVENT', 'END:VCALENDAR',
+  ].map(icsFold).join('\r\n') + '\r\n';
+}
+/** פותח את האירוע ביומן. דרך ה-Service Worker הקובץ מגיע ככתובת רגילה – כך האייפון מציע "הוספה ליומן" */
+function addToCalendar(t) {
+  const ics = buildICS(t);
+  if (navigator.serviceWorker && navigator.serviceWorker.controller) {
+    location.href = `event.ics?d=${encodeURIComponent(ics)}`;
+  } else {
+    saveFile('task.ics', ics, 'text/calendar;charset=utf-8');
+  }
+}
+
+/* ---------- טיימר שנשכח ---------- */
+const FORGOT_HOURS = 8;
+function checkForgottenTimer() {
+  if (!S.timer || !$('#overlay').classList.contains('hidden')) return;
+  if (timerElapsed() < FORGOT_HOURS * 3600 || Date.now() < (S.timer.snoozeUntil || 0)) return;
+  const c = getClient(S.timer.clientId);
+  openSheet(`
+    <h2>⏰ שכחתם לעצור את הטיימר?</h2>
+    <p style="text-align:center">הטיימר של <b>${esc(c ? c.name : '')}</b> רץ כבר<br>
+      <span style="font-size:28px;font-weight:700" class="js-elapsed ltr num">${fmtClock(timerElapsed())}</span></p>
+    <div class="stack">
+      <button class="btn primary block" data-act="forgot-fix">עצירה ותיקון השעות</button>
+      <button class="btn block" data-act="forgot-snooze">אני עדיין עובד/ת</button>
+    </div>`);
+}
+setInterval(checkForgottenTimer, 60000);
 
 /* טופס רישום שעות (הוספה ידנית / עריכה) */
 function openEntryForm(id, opts = {}) {
@@ -516,7 +760,8 @@ function openEntryForm(id, opts = {}) {
 
   const clientOptions = sortedClients().map((c) => `<option value="${esc(c.id)}" ${c.id === clientId ? 'selected' : ''}>${esc(c.name)}</option>`).join('');
   const sheet = openSheet(`
-    <h2>${opts.afterTimer ? 'נשמר! רוצים להוסיף תיאור?' : e ? 'עריכת רישום' : 'הוספת שעות'}</h2>
+    <h2>${opts.forgot ? 'כמה זמן עבדתם בפועל?' : opts.afterTimer ? 'נשמר! רוצים להוסיף תיאור?' : e ? 'עריכת רישום' : 'הוספת שעות'}</h2>
+    ${opts.forgot ? '<p class="muted small" style="text-align:center;margin-top:-8px">תקנו את השעות והדקות למשך האמיתי</p>' : ''}
     <form data-form="entry">
       <label class="field"><span>לקוח</span><select name="client">${clientOptions}</select></label>
       <label class="field"><span>משימה (לא חובה)</span><select name="task"></select></label>
@@ -591,10 +836,10 @@ async function saveFile(filename, content, mime) {
       const file = new File([blob], filename, { type: mime });
       if (navigator.canShare({ files: [file] })) {
         await navigator.share({ files: [file], title: filename });
-        return;
+        return true;
       }
     } catch (err) {
-      if (err && err.name === 'AbortError') return; // המשתמש סגר את חלון השיתוף
+      if (err && err.name === 'AbortError') return false; // המשתמש סגר את חלון השיתוף
       console.warn(err);
     }
   }
@@ -606,6 +851,7 @@ async function saveFile(filename, content, mime) {
   a.click();
   a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 10000);
+  return true;
 }
 
 function csvCell(v) {
@@ -642,7 +888,11 @@ function exportCSV(entries, filename) {
 
 function backup() {
   const payload = { app: 'work-hours', version: 1, exportedAt: new Date().toISOString(), data: S };
-  saveFile(`work-hours-backup-${dateStr()}.json`, JSON.stringify(payload, null, 2), 'application/json');
+  saveFile(`work-hours-backup-${dateStr()}.json`, JSON.stringify(payload, null, 2), 'application/json').then((ok) => {
+    if (!ok) return;
+    S.meta.lastBackupAt = Date.now();
+    save(); render();
+  });
 }
 
 function restoreFromFile(file) {
@@ -655,6 +905,8 @@ function restoreFromFile(file) {
       const data = normalize(raw);
       const msg = `בקובץ: ${data.clients.length} לקוחות, ${data.entries.length} רישומים.\n\nלהחליף את כל הנתונים הנוכחיים בנתוני הגיבוי?`;
       if (!confirm(msg)) return;
+      data.meta.lastBackupAt = Date.now();
+      data.meta.badge = S.meta.badge;
       S = data;
       save();
       location.hash = '#/';
@@ -718,6 +970,14 @@ document.addEventListener('click', (ev) => {
     case 'export-all': exportCSV(S.entries, `work-hours-all-${dateStr()}.csv`); break;
     case 'export-client': exportCSV(S.entries.filter((e) => e.clientId === id), `work-hours-client-${dateStr()}.csv`); break;
     case 'backup': backup(); break;
+    case 'snooze-backup': S.meta.backupSnoozeUntil = Date.now() + 3 * DAY_MS; save(); render(); break;
+    case 'badge-on': enableBadge(); break;
+    case 'badge-off': S.meta.badge = false; save(); render(); break;
+    case 'forgot-fix': closeSheet(); stopTimer({ forgot: true }); break;
+    case 'forgot-snooze':
+      if (S.timer) { S.timer.snoozeUntil = Date.now() + 4 * 3600 * 1000; save(); }
+      closeSheet();
+      break;
     case 'wipe':
       if (!confirm('למחוק את כל הנתונים? מומלץ לגבות קודם.')) return;
       if (!confirm('בטוח? הפעולה סופית.')) return;
@@ -750,12 +1010,13 @@ $('#backBtn').addEventListener('click', () => { location.hash = '#/'; });
 window.addEventListener('hashchange', () => { closeSheet(); render(); window.scrollTo(0, 0); });
 
 // כשחוזרים לאפליקציה (למשל אחרי שהייתה ברקע) – מרעננים את התצוגה
-document.addEventListener('visibilitychange', () => { if (!document.hidden) { tick(); } });
+document.addEventListener('visibilitychange', () => { if (!document.hidden) { render(); checkForgottenTimer(); } });
 // אם הנתונים השתנו בלשונית אחרת
 window.addEventListener('storage', (ev) => { if (ev.key === STORAGE_KEY) { S = load(); render(); } });
 
 /* ---------- הפעלה ---------- */
 render();
+checkForgottenTimer();
 
 // בקשה מהדפדפן לא למחוק את הנתונים כשחסר מקום
 if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});

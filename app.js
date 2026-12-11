@@ -14,7 +14,7 @@
  */
 
 const STORAGE_KEY = 'work-hours-data-v1';
-const APP_VERSION = '1.1.0';
+const APP_VERSION = '1.1.1';
 
 /* ---------- כלי עזר ---------- */
 const $ = (sel, el = document) => el.querySelector(sel);
@@ -761,6 +761,17 @@ render();
 if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
 
 // Service Worker – מאפשר לאפליקציה לעבוד גם בלי אינטרנט
+// כשיש גרסה חדשה – האפליקציה מתרעננת לבד
 if ('serviceWorker' in navigator) {
-  window.addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(console.warn));
+  const hadController = !!navigator.serviceWorker.controller;
+  let reloaded = false;
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (hadController && !reloaded) { reloaded = true; location.reload(); }
+  });
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then((reg) => {
+      // בדיקת עדכון בכל פעם שחוזרים לאפליקציה
+      document.addEventListener('visibilitychange', () => { if (!document.hidden) reg.update().catch(() => {}); });
+    }).catch(console.warn);
+  });
 }

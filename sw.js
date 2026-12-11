@@ -1,13 +1,17 @@
 // Service Worker: שומר עותק של קבצי האפליקציה כדי שתיפתח גם בלי אינטרנט.
-// כשיש אינטרנט – תמיד מנסה להביא את הגרסה החדשה ביותר קודם.
-const CACHE = 'work-hours-v2';
+// כשיש אינטרנט – תמיד בודק מול השרת אם יש גרסה חדשה (ולא משתמש בעותק ישן).
+const CACHE = 'work-hours-v3';
 const ASSETS = [
   './', './index.html', './style.css', './app.js', './manifest.webmanifest',
   './icons/apple-touch-icon.png', './icons/icon-192.png', './icons/icon-512.png', './icons/favicon-32.png',
 ];
 
 self.addEventListener('install', (e) => {
-  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(ASSETS)).then(() => self.skipWaiting()));
+  e.waitUntil(
+    caches.open(CACHE)
+      .then((c) => c.addAll(ASSETS.map((u) => new Request(u, { cache: 'reload' }))))
+      .then(() => self.skipWaiting())
+  );
 });
 
 self.addEventListener('activate', (e) => {
@@ -22,7 +26,7 @@ self.addEventListener('fetch', (e) => {
   const req = e.request;
   if (req.method !== 'GET' || new URL(req.url).origin !== location.origin) return;
   e.respondWith(
-    fetch(req)
+    fetch(req, { cache: 'no-cache' }) // no-cache = לבדוק מול השרת בכל פעם
       .then((res) => {
         if (res.ok) { const copy = res.clone(); caches.open(CACHE).then((c) => c.put(req, copy)); }
         return res;

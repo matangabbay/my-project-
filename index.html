@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html lang="he" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>שעות עבודה</title>
+  <meta name="description" content="מעקב שעות עבודה לפי לקוח">
+  <meta name="theme-color" content="#2563eb">
+
+  <!-- הגדרות שגורמות לאייפון להתייחס לאתר כאל אפליקציה במסך הבית -->
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="שעות">
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+  <link rel="icon" type="image/png" href="icons/favicon-32.png">
+  <link rel="manifest" href="manifest.webmanifest">
+
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="topbar">
+    <button class="icon-btn back hidden" id="backBtn" aria-label="חזרה">→</button>
+    <h1 id="title">שעות עבודה</h1>
+    <span class="topbar-spacer"></span>
+  </header>
+
+  <!-- פס הטיימר הפעיל – מופיע בכל המסכים כשטיימר רץ -->
+  <div id="timerbar" class="timerbar hidden"></div>
+
+  <main id="view"></main>
+
+  <nav class="tabbar">
+    <a href="#/" data-tab="home"><span class="tab-ico">👥</span><span>לקוחות</span></a>
+    <a href="#/summary" data-tab="summary"><span class="tab-ico">📊</span><span>סיכום</span></a>
+    <a href="#/settings" data-tab="settings"><span class="tab-ico">⚙️</span><span>נתונים</span></a>
+  </nav>
+
+  <!-- חלון קופץ (טפסים) -->
+  <div id="overlay" class="overlay hidden">
+    <div id="sheet" class="sheet" role="dialog" aria-modal="true"></div>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+
+  <script src="app.js"></script>
+</body>
+</html>

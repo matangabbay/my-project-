@@ -5,17 +5,18 @@
  *
  * מבנה הנתונים:
  *   clients: [{ id, name, rate (מחיר לשעה או null), phone, email, notes }]
- *   tasks:   [{ id, clientId, name, done, due "YYYY-MM-DD"|null, dueTime "HH:MM"|null, priority high|normal|low }]
+ *   tasks:   [{ id, clientId, name, status todo|doing|waiting|done, done (=status done), waitingSince,
+ *              subtasks [{id, name, done}], due "YYYY-MM-DD"|null, dueTime "HH:MM"|null, priority high|normal|low }]
  *   entries: [{ id, clientId, taskId|null, date "YYYY-MM-DD", sec (משך בשניות), note }]
  *   timer:   { clientId, taskId|null, startedAt (זמן התחלה), snoozeUntil } או null
- *   meta:    { lastBackupAt, backupSnoozeUntil, badge } – הגדרות ותזכורות
+ *   meta:    { lastBackupAt, backupSnoozeUntil, badge, last {clientId, taskId, at} } – הגדרות, תזכורות ועבודה אחרונה
  *
  * הטיימר שומר רק את שעת ההתחלה, ולכן הוא "ממשיך לספור" גם כשהאפליקציה סגורה:
  * בכל פתיחה מחשבים כמה זמן עבר מאז.
  */
 
 const STORAGE_KEY = 'work-hours-data-v1';
-const APP_VERSION = '1.2.0';
+const APP_VERSION = '1.3.0';
 
 /* ---------- כלי עזר ---------- */
 const $ = (sel, el = document) => el.querySelector(sel);
@@ -67,6 +68,19 @@ const ICON_STOP = '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="5"
 /* ---------- שמירה וטעינה ---------- */
 function emptyMeta() { return { lastBackupAt: Date.now(), backupSnoozeUntil: 0, badge: false }; }
 function emptyData() { return { version: 1, clients: [], tasks: [], entries: [], timer: null, meta: emptyMeta() }; }
+const STATUSES = {
+  doing: { label: 'בעבודה', icon: '🔨', rank: 0 },
+  todo: { label: 'לביצוע', icon: '📝', rank: 1 },
+  waiting: { label: 'ממתין ללקוח', icon: '⏳', rank: 2 },
+  done: { label: 'הושלם', icon: '✅', rank: 3 },
+};
+/** שינוי סטטוס משימה (שומר גם מתי התחילה ההמתנה ללקוח) */
+function setStatus(t, st) {
+  if (st === 'waiting' && t.status !== 'waiting') t.waitingSince = Date.now();
+  if (st !== 'waiting') t.waitingSince = null;
+  t.status = st;
+  t.done = st === 'done';
+}
 const PRIORITIES = { high: { label: 'גבוהה', rank: 0 }, normal: { label: 'רגילה', rank: 1 }, low: { label: 'נמוכה', rank: 2 } };
 
 /** מנקה ובודק נתונים (גם בטעינה וגם בשחזור מגיבוי) */
@@ -83,7 +97,13 @@ function normalize(d) {
   out.tasks = (Array.isArray(d.tasks) ? d.tasks : [])
     .filter((t) => t && t.id && clientIds.has(String(t.clientId)))
     .map((t) => ({
-      id: String(t.id), clientId: String(t.clientId), name: String(t.name || ''), done: !!t.done,
+      id: String(t.id), clientId: String(t.clientId), name: String(t.name || ''),
+      status: STATUSES[t.status] ? t.status : (t.done ? 'done' : 'todo'),
+      done: STATUSES[t.status] ? t.status === 'done' : !!t.done,
+      waitingSince: t.status === 'waiting' ? (Number(t.waitingSince) || Date.now()) : null,
+      subtasks: (Array.isArray(t.subtasks) ? t.subtasks : [])
+        .filter((x) => x && x.id && typeof x.name === 'string')
+        .map((x) => ({ id: String(x.id), name: x.name, done: !!x.done })),
       due: isDate(t.due) ? t.due : null, dueTime: isTime(t.dueTime) ? t.dueTime : null,
       priority: PRIORITIES[t.priority] ? t.priority : 'normal',
     }));
@@ -108,6 +128,9 @@ function normalize(d) {
     lastBackupAt: Number(m.lastBackupAt) || Date.now(),
     backupSnoozeUntil: Number(m.backupSnoozeUntil) || 0,
     badge: !!m.badge,
+    last: m.last && clientIds.has(String(m.last.clientId))
+      ? { clientId: String(m.last.clientId), taskId: taskIds.has(String(m.last.taskId)) ? String(m.last.taskId) : null, at: Number(m.last.at) || 0 }
+      : null,
   };
   return out;
 }
@@ -141,7 +164,7 @@ const timerElapsed = () => (S.timer ? (Date.now() - S.timer.startedAt) / 1000 : 
 
 /** סדר משימות: פתוחות קודם, אחר כך לפי עדיפות, ואז לפי תאריך יעד */
 function taskSort(a, b) {
-  return (a.done - b.done)
+  return (STATUSES[a.status].rank - STATUSES[b.status].rank)
     || (PRIORITIES[a.priority].rank - PRIORITIES[b.priority].rank)
     || ((a.due || '9999') .localeCompare(b.due || '9999'))
     || a.name.localeCompare(b.name, 'he');
@@ -160,16 +183,54 @@ function dueInfo(t) {
   return { diff, cls: 'later', label: `עד ${Number(dd)}/${Number(mm)}` };
 }
 
+const waitDays = (t) => Math.floor((Date.now() - (t.waitingSince || Date.now())) / DAY_MS);
+function fmtAgo(ms) {
+  const min = Math.floor((Date.now() - ms) / 60000);
+  if (min < 60) return min <= 1 ? 'לפני רגע' : `לפני ${min} דקות`;
+  const h = Math.floor(min / 60);
+  if (h < 24) return h === 1 ? 'לפני שעה' : `לפני ${h} שעות`;
+  const d = Math.floor(h / 24);
+  return d === 1 ? 'אתמול' : `לפני ${d} ימים`;
+}
+
 function taskBadges(t) {
+  const st = STATUSES[t.status];
+  let stLabel = `${st.icon} ${st.label}`;
+  if (t.status === 'waiting') { const w = waitDays(t); stLabel += w ? ` · ${w === 1 ? 'יום' : w + ' ימים'}` : ' · מהיום'; }
+  const status = `<button class="status st-${t.status}" data-act="status" data-id="${esc(t.id)}">${esc(stLabel)}</button>`;
+  const subs = t.subtasks.length
+    ? `<span class="subs ${t.subtasks.every((x) => x.done) ? 'all' : ''}">☑️ ${t.subtasks.filter((x) => x.done).length}/${t.subtasks.length}</span>` : '';
   const di = dueInfo(t);
   const pr = t.priority !== 'normal' && !t.done ? `<span class="pri ${t.priority}">${t.priority === 'high' ? '‼️ דחוף' : 'נמוכה'}</span>` : '';
-  return (di ? `<span class="due ${di.cls}">📅 ${esc(di.label)}</span>` : '') + pr;
+  return status + subs + (di ? `<span class="due ${di.cls}">📅 ${esc(di.label)}</span>` : '') + pr;
+}
+
+/** שורת משימה – משותפת למסך הלקוח ולמסך הראשי */
+function taskRow(t, { showClient = false, showDelete = false, entries = null } = {}) {
+  const run = isRunning(t.clientId, t.id);
+  const c = getClient(t.clientId);
+  const tSec = entries ? sumSec(entries.filter((e) => e.taskId === t.id)) : null;
+  const sub = run
+    ? `<b style="color:var(--go)">פועל <span class="js-elapsed ltr num"></span></b>`
+    : [showClient && c ? esc(c.name) : '', tSec !== null ? `<span class="num">${fmtDur(tSec)}</span> שעות` : ''].filter(Boolean).join(' · ');
+  return `
+    <div class="card task-row ${t.done ? 'done' : ''} ${run ? 'running' : ''}">
+      <button class="check ${t.done ? 'on' : ''}" data-act="toggle-done" data-id="${esc(t.id)}" aria-label="סימון כהושלם">${t.done ? '✓' : ''}</button>
+      <div class="t-main" data-act="edit-task" data-id="${esc(t.id)}">
+        <div class="t-name">${esc(t.name)}</div>
+        ${sub ? `<div class="muted small">${sub}</div>` : ''}
+        <div class="badges">${taskBadges(t)}</div>
+      </div>
+      ${showDelete ? `<button class="del-btn" data-act="delete-task" data-id="${esc(t.id)}" aria-label="מחיקת משימה">${ICON_TRASH}</button>` : ''}
+      ${t.done ? '' : `<button class="play-btn sm ${run ? 'running' : ''}" data-act="toggle-task" data-id="${esc(t.id)}" aria-label="${run ? 'עצירה' : 'הפעלה'}">${run ? ICON_STOP : ICON_PLAY}</button>`}
+    </div>`;
 }
 
 /** משימות פתוחות שהיעד שלהן עבר או בשבוע הקרוב */
 const urgentTasks = () => S.tasks
-  .filter((t) => !t.done && t.due && daysUntil(t.due) <= 7)
+  .filter((t) => !t.done && t.status !== 'waiting' && t.due && daysUntil(t.due) <= 7)
   .sort((a, b) => a.due.localeCompare(b.due) || PRIORITIES[a.priority].rank - PRIORITIES[b.priority].rank);
+const waitingTasks = () => S.tasks.filter((t) => t.status === 'waiting').sort((a, b) => a.waitingSince - b.waitingSince);
 const lateCount = () => S.tasks.filter((t) => !t.done && t.due && daysUntil(t.due) <= 0).length;
 
 /* ---------- טיימר ---------- */
@@ -181,10 +242,16 @@ function isRunning(clientId, taskId) {
 function startTimer(clientId, taskId = null) {
   if (S.timer) stopTimer({ silent: true }); // רק טיימר אחד בכל פעם
   S.timer = { clientId, taskId, startedAt: Date.now() };
+  const t = taskId ? getTask(taskId) : null;
+  let note = '';
+  if (t && (t.status === 'todo' || t.status === 'waiting')) {
+    if (t.status === 'waiting') note = ' · הסטטוס עודכן ל"בעבודה"';
+    setStatus(t, 'doing');
+  }
   save();
   render();
   const c = getClient(clientId);
-  toast(`⏱️ הטיימר הופעל: ${c ? c.name : ''}`);
+  toast(`⏱️ הטיימר הופעל: ${t ? t.name : c ? c.name : ''}${note}`);
 }
 
 /** עוצר את הטיימר ושומר רישום ביומן. מחזיר את הרישום שנוצר (או null). */
@@ -193,6 +260,7 @@ function stopTimer({ silent = false, forgot = false } = {}) {
   if (!t) return null;
   const sec = Math.round((Date.now() - t.startedAt) / 1000);
   S.timer = null;
+  S.meta.last = { clientId: t.clientId, taskId: t.taskId || null, at: Date.now() };
   let entry = null;
   if (sec >= 30) {
     entry = { id: uid(), clientId: t.clientId, taskId: t.taskId || null, date: dateStr(new Date(t.startedAt)), sec, note: '', createdAt: Date.now() };
@@ -239,6 +307,7 @@ function route() {
 }
 
 let summaryMonth = monthOf(dateStr());
+let showDone = false; // האם רשימת המשימות שהושלמו פתוחה
 
 function render() {
   const r = route();
@@ -318,8 +387,9 @@ function viewHome() {
         </button>
       </div>`;
   }).join('');
-  return backupBanner() + urgentSection() +
-    `<div class="section-title" ${urgentTasks().length ? '' : 'style="margin-top:0"'}><span>לקוחות</span></div>` +
+  const top = resumeCard() + urgentSection() + waitingSection();
+  return backupBanner() + top +
+    `<div class="section-title" ${top ? '' : 'style="margin-top:0"'}><span>לקוחות</span></div>` +
     `${cards}<button class="btn primary block" data-act="add-client" style="margin-top:6px">+ לקוח חדש</button>`;
 }
 
@@ -338,25 +408,40 @@ function backupBanner() {
     </div>`;
 }
 
+/** "המשך מאיפה שהפסקת" – מפעיל שוב את העבודה האחרונה בלחיצה */
+function resumeCard() {
+  const last = S.meta.last;
+  if (S.timer || !last) return '';
+  const c = getClient(last.clientId);
+  const t = last.taskId ? getTask(last.taskId) : null;
+  if (!c || (t && t.done)) return '';
+  return `
+    <div class="card resume" data-act="resume">
+      <div class="resume-main">
+        <div class="small muted">להמשיך מאיפה שהפסקת?</div>
+        <div class="resume-name">${esc(t ? t.name : c.name)}</div>
+        <div class="small muted">${t ? esc(c.name) + ' · ' : ''}${fmtAgo(last.at)}</div>
+      </div>
+      <span class="play-btn" aria-hidden="true">${ICON_PLAY}</span>
+    </div>`;
+}
+
 /** "מה דחוף" – משימות באיחור ולשבוע הקרוב, מכל הלקוחות */
 function urgentSection() {
   const list = urgentTasks();
   if (!list.length) return '';
-  const rows = list.map((t) => {
-    const c = getClient(t.clientId);
-    const run = isRunning(t.clientId, t.id);
-    return `
-      <div class="card task-row ${run ? 'running' : ''}">
-        <button class="check" data-act="toggle-done" data-id="${esc(t.id)}" aria-label="סימון כבוצע"></button>
-        <a class="t-main" href="#/client/${encodeURIComponent(t.clientId)}">
-          <div class="t-name">${esc(t.name)}</div>
-          <div class="muted small">${esc(c ? c.name : '')}</div>
-          <div class="badges">${taskBadges(t)}</div>
-        </a>
-        <button class="play-btn sm ${run ? 'running' : ''}" data-act="toggle-task" data-id="${esc(t.id)}" aria-label="${run ? 'עצירה' : 'הפעלה'}">${run ? ICON_STOP : ICON_PLAY}</button>
-      </div>`;
-  }).join('');
-  return `<div class="section-title" style="margin-top:0"><span>🔔 מה דחוף</span><span class="count">${list.length}</span></div>${rows}`;
+  return `<div class="section-title"><span>🔔 מה דחוף</span><span class="count">${list.length}</span></div>` +
+    list.map((t) => taskRow(t, { showClient: true })).join('');
+}
+
+/** "ממתין ללקוח" – מה שלחת ומחכה לתשובה */
+function waitingSection() {
+  const list = waitingTasks();
+  if (!list.length) return '';
+  const old = list.filter((t) => waitDays(t) >= 3).length;
+  return `<div class="section-title"><span>⏳ ממתין ללקוח</span><span class="count wait">${list.length}</span></div>
+    ${old ? `<p class="muted small" style="margin:-4px 4px 10px">💡 ${old === 1 ? 'משימה אחת ממתינה' : old + ' משימות ממתינות'} 3 ימים ומעלה – אולי כדאי להזכיר ללקוח</p>` : ''}` +
+    list.map((t) => taskRow(t, { showClient: true })).join('');
 }
 
 /* ---------- מסך: לקוח ---------- */
@@ -401,21 +486,14 @@ function viewClient(c) {
       ${c.notes ? `<div class="c-notes">${esc(c.notes)}</div>` : ''}
     </div>` : '';
 
-  const taskRows = tasks.map((t) => {
-    const tSec = sumSec(entries.filter((e) => e.taskId === t.id));
-    const tRun = isRunning(c.id, t.id);
-    return `
-      <div class="card task-row ${t.done ? 'done' : ''} ${tRun ? 'running' : ''}">
-        <button class="check ${t.done ? 'on' : ''}" data-act="toggle-done" data-id="${esc(t.id)}" aria-label="סימון כבוצע">${t.done ? '✓' : ''}</button>
-        <div class="t-main" data-act="edit-task" data-id="${esc(t.id)}">
-          <div class="t-name">${esc(t.name)}</div>
-          <div class="muted small">${tRun ? `<b style="color:var(--go)">פועל <span class="js-elapsed ltr num"></span></b>` : `<span class="num">${fmtDur(tSec)}</span> שעות`}</div>
-          <div class="badges">${taskBadges(t)}</div>
-        </div>
-        <button class="del-btn" data-act="delete-task" data-id="${esc(t.id)}" aria-label="מחיקת משימה">${ICON_TRASH}</button>
-        <button class="play-btn sm ${tRun ? 'running' : ''}" data-act="toggle-task" data-id="${esc(t.id)}" aria-label="${tRun ? 'עצירה' : 'הפעלה'}">${tRun ? ICON_STOP : ICON_PLAY}</button>
-      </div>`;
-  }).join('');
+  const open = tasks.filter((t) => !t.done);
+  const doneList = tasks.filter((t) => t.done);
+  const rowOpts = { showDelete: true, entries };
+  const taskRows = open.map((t) => taskRow(t, rowOpts)).join('') + (doneList.length ? `
+    <details class="done-group" ${showDone ? 'open' : ''}>
+      <summary>✅ הושלמו (${doneList.length})</summary>
+      ${doneList.map((t) => taskRow(t, rowOpts)).join('')}
+    </details>` : '');
 
   const tasksSection = `
     <div class="section-title"><span>משימות</span></div>
@@ -424,7 +502,7 @@ function viewClient(c) {
       <button class="btn primary" type="submit">הוספה</button>
     </form>
     <div style="margin-top:12px">${taskRows || '<p class="muted small" style="margin:4px">אין משימות עדיין. משימות הן אופציונליות.</p>'}</div>
-    ${tasks.length ? '<p class="muted small" style="margin:4px">💡 לחיצה על שם משימה – תאריך יעד, עדיפות והוספה ליומן</p>' : ''}`;
+    ${tasks.length ? '<p class="muted small" style="margin:4px">💡 לחיצה על שם משימה – סטטוס, תתי משימות, תאריך יעד ויומן. לחיצה על הסטטוס – שינוי מהיר</p>' : ''}`;
 
   // יומן – מקובץ לפי תאריך, מהחדש לישן
   const sorted = [...entries].sort((a, b) => (b.date.localeCompare(a.date)) || (b.createdAt - a.createdAt));
@@ -643,6 +721,18 @@ function openTaskForm(id) {
     <h2>עריכת משימה</h2>
     <form data-form="task">
       <label class="field"><span>שם המשימה</span><input name="name" required value="${esc(t.name)}" autocomplete="off"></label>
+      <div class="field"><span class="muted small" style="display:block;margin-bottom:6px">סטטוס</span>
+        <div class="seg seg-status">
+          ${['todo', 'doing', 'waiting', 'done'].map((k) => `<label><input type="radio" name="status" value="${k}" ${t.status === k ? 'checked' : ''}><span>${STATUSES[k].icon}<br>${STATUSES[k].label}</span></label>`).join('')}
+        </div>
+      </div>
+      <div class="field"><span class="muted small" style="display:block;margin-bottom:6px">תתי משימות</span>
+        <div class="subs-list"></div>
+        <div class="inline-add" style="margin-top:8px">
+          <input name="subName" placeholder="תת משימה חדשה…" autocomplete="off" enterkeyhint="done">
+          <button type="button" class="btn" data-sub-add>הוספה</button>
+        </div>
+      </div>
       <div class="field"><span class="muted small" style="display:block;margin-bottom:6px">עדיפות</span>
         <div class="seg">
           ${['high', 'normal', 'low'].map((k) => `<label><input type="radio" name="priority" value="${k}" ${t.priority === k ? 'checked' : ''}><span>${PRIORITIES[k].label}</span></label>`).join('')}
@@ -666,6 +756,38 @@ function openTaskForm(id) {
       <button type="button" class="btn danger block" style="margin-top:14px" data-act="delete-task" data-id="${esc(t.id)}">מחיקת משימה</button>
     </form>`);
   const form = $('form', sheet);
+
+  // תתי משימות – נשמרות מיד עם כל שינוי
+  const subsBox = $('.subs-list', form);
+  const drawSubs = () => {
+    subsBox.innerHTML = t.subtasks.map((x) => `
+      <div class="sub-row ${x.done ? 'done' : ''}">
+        <button type="button" class="check sm ${x.done ? 'on' : ''}" data-sub-toggle="${esc(x.id)}" aria-label="סימון">${x.done ? '✓' : ''}</button>
+        <span class="sub-name">${esc(x.name)}</span>
+        <button type="button" class="del-btn" data-sub-del="${esc(x.id)}" aria-label="מחיקה">${ICON_TRASH}</button>
+      </div>`).join('') || '<p class="muted small" style="margin:0">אין תתי משימות. לדוגמה: טיוטה ראשונה, שליחה ללקוח, תיקונים.</p>';
+  };
+  drawSubs();
+  const addSub = () => {
+    const name = form.subName.value.trim();
+    if (!name) return;
+    t.subtasks.push({ id: uid(), name, done: false });
+    form.subName.value = '';
+    save(); drawSubs();
+    form.subName.focus();
+  };
+  $('[data-sub-add]', form).addEventListener('click', addSub);
+  form.subName.addEventListener('keydown', (ev) => { if (ev.key === 'Enter') { ev.preventDefault(); addSub(); } });
+  subsBox.addEventListener('click', (ev) => {
+    const tg = ev.target.closest('[data-sub-toggle]');
+    const del = ev.target.closest('[data-sub-del]');
+    if (tg) { const x = t.subtasks.find((y) => y.id === tg.dataset.subToggle); if (x) x.done = !x.done; }
+    else if (del) t.subtasks = t.subtasks.filter((y) => y.id !== del.dataset.subDel);
+    else return;
+    save(); drawSubs();
+    if (tg && t.subtasks.length && t.subtasks.every((y) => y.done) && !t.done) toast('כל תתי המשימות הושלמו 🎉 אפשר לסמן את המשימה כהושלמה');
+  });
+
   $$('[data-due]', form).forEach((b) => b.addEventListener('click', () => {
     form.due.value = b.dataset.due === '' ? '' : dateStr(new Date(Date.now() + Number(b.dataset.due) * DAY_MS));
     if (b.dataset.due === '') form.dueTime.value = '';
@@ -674,6 +796,7 @@ function openTaskForm(id) {
     const name = form.name.value.trim();
     if (!name) { alert('יש להזין שם למשימה'); return false; }
     t.name = name;
+    setStatus(t, form.status.value || 'todo');
     t.priority = form.priority.value || 'normal';
     t.due = form.due.value || null;
     t.dueTime = t.due && form.dueTime.value ? form.dueTime.value : null;
@@ -690,6 +813,21 @@ function openTaskForm(id) {
     closeSheet(); render();
     addToCalendar(t);
   });
+}
+
+/* שינוי סטטוס מהיר */
+function openStatusSheet(id) {
+  const t = getTask(id);
+  if (!t) return;
+  openSheet(`
+    <h2>${esc(t.name)}</h2>
+    <div class="stack">
+      ${['todo', 'doing', 'waiting', 'done'].map((k) => `
+        <button class="btn block status-pick ${t.status === k ? 'primary' : ''}" data-act="set-status" data-id="${esc(t.id)}" data-st="${k}">
+          ${STATUSES[k].icon} ${STATUSES[k].label}${k === 'waiting' ? ' <span class="small" style="font-weight:400">(שלחתי ומחכה לתשובה)</span>' : ''}
+        </button>`).join('')}
+      <button class="btn ghost block" data-act="close">ביטול</button>
+    </div>`);
 }
 
 /* ---------- הוספה ליומן (קובץ ics) ---------- */
@@ -945,7 +1083,30 @@ document.addEventListener('click', (ev) => {
       save(); closeSheet(); location.hash = '#/'; render();
       break;
     }
-    case 'toggle-done': { const t = getTask(id); if (t) { t.done = !t.done; save(); render(); } break; }
+    case 'toggle-done': {
+      const t = getTask(id);
+      if (!t) break;
+      setStatus(t, t.done ? 'todo' : 'done');
+      if (t.done && isRunning(t.clientId, t.id)) stopTimer({ silent: true });
+      save(); render();
+      if (t.done) toast('✅ המשימה הושלמה');
+      break;
+    }
+    case 'status': openStatusSheet(id); break;
+    case 'set-status': {
+      const t = getTask(id);
+      if (!t) break;
+      setStatus(t, el.dataset.st);
+      if (t.done && isRunning(t.clientId, t.id)) stopTimer({ silent: true });
+      save(); closeSheet(); render();
+      toast(`${STATUSES[t.status].icon} ${STATUSES[t.status].label}`);
+      break;
+    }
+    case 'resume': {
+      const l = S.meta.last;
+      if (l && getClient(l.clientId)) startTimer(l.clientId, l.taskId && getTask(l.taskId) ? l.taskId : null);
+      break;
+    }
     case 'edit-task': openTaskForm(id); break;
     case 'delete-task': {
       const t = getTask(id);
@@ -993,7 +1154,7 @@ document.addEventListener('submit', (ev) => {
     ev.preventDefault();
     const name = form.name.value.trim();
     if (!name) return;
-    S.tasks.push({ id: uid(), clientId: form.dataset.client, name, done: false });
+    S.tasks.push({ id: uid(), clientId: form.dataset.client, name, status: 'todo', done: false, waitingSince: null, subtasks: [], due: null, dueTime: null, priority: 'normal' });
     save(); render();
     setTimeout(() => { const inp = $('form[data-form="add-task"] input'); if (inp) inp.focus(); }, 0);
   }
@@ -1007,6 +1168,7 @@ document.addEventListener('change', (ev) => {
 });
 
 $('#backBtn').addEventListener('click', () => { location.hash = '#/'; });
+document.addEventListener('toggle', (ev) => { if (ev.target.classList && ev.target.classList.contains('done-group')) showDone = ev.target.open; }, true);
 window.addEventListener('hashchange', () => { closeSheet(); render(); window.scrollTo(0, 0); });
 
 // כשחוזרים לאפליקציה (למשל אחרי שהייתה ברקע) – מרעננים את התצוגה

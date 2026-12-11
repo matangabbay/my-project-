@@ -14,7 +14,7 @@
  */
 
 const STORAGE_KEY = 'work-hours-data-v1';
-const APP_VERSION = '1.0.0';
+const APP_VERSION = '1.1.0';
 
 /* ---------- כלי עזר ---------- */
 const $ = (sel, el = document) => el.querySelector(sel);
@@ -56,6 +56,7 @@ function shiftMonth(mk, delta) {
 }
 
 const ICON_PLAY = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4.5v15a1 1 0 0 0 1.5.86l12.5-7.5a1 1 0 0 0 0-1.72L8.5 3.64A1 1 0 0 0 7 4.5z"/></svg>';
+const ICON_TRASH = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 3h6l1 2h4v2H4V5h4l1-2zm-3 6h12l-1 11a2 2 0 0 1-2 2H9a2 2 0 0 1-2-2L6 9zm4 2v8h2v-8h-2zm4 0v8h2v-8h-2z"/></svg>';
 const ICON_STOP = '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="2.5"/></svg>';
 
 /* ---------- שמירה וטעינה ---------- */
@@ -254,6 +255,7 @@ function viewHome() {
             ? `<b style="color:var(--go)">פועל <span class="js-elapsed ltr num"></span></b>${t ? ' · ' + esc(t.name) : ''}`
             : `החודש: <span class="num">${fmtDur(sec)}</span> שעות${amt !== null ? ' · ' + money(amt) : ''}`}</div>
         </a>
+        <button class="del-btn" data-act="delete-client" data-id="${esc(c.id)}" aria-label="מחיקת לקוח">${ICON_TRASH}</button>
         <button class="play-btn ${running ? 'running' : ''}" data-act="toggle-client" data-id="${esc(c.id)}" aria-label="${running ? 'עצירה' : 'הפעלה'}">
           ${running ? ICON_STOP : ICON_PLAY}
         </button>
@@ -301,6 +303,7 @@ function viewClient(c) {
           <div class="t-name">${esc(t.name)}</div>
           <div class="muted small">${tRun ? `<b style="color:var(--go)">פועל <span class="js-elapsed ltr num"></span></b>` : `<span class="num">${fmtDur(tSec)}</span> שעות`}</div>
         </div>
+        <button class="del-btn" data-act="delete-task" data-id="${esc(t.id)}" aria-label="מחיקת משימה">${ICON_TRASH}</button>
         <button class="play-btn sm ${tRun ? 'running' : ''}" data-act="toggle-task" data-id="${esc(t.id)}" aria-label="${tRun ? 'עצירה' : 'הפעלה'}">${tRun ? ICON_STOP : ICON_PLAY}</button>
       </div>`;
   }).join('');
@@ -336,7 +339,14 @@ function viewClient(c) {
     <button class="btn block" data-act="add-entry" data-client="${esc(c.id)}">+ הוספת שעות ידנית</button>
     <div style="margin-top:4px">${logHtml || '<p class="muted small" style="margin:12px 4px">עדיין אין רישומים.</p>'}</div>`;
 
-  return bigBtn + stats + tasksSection + logSection;
+  const manage = `
+    <div class="section-title"><span>ניהול לקוח</span></div>
+    <div class="btn-row">
+      <button class="btn" data-act="edit-client" data-id="${esc(c.id)}">✎ עריכת לקוח</button>
+      <button class="btn danger" data-act="delete-client" data-id="${esc(c.id)}">🗑 מחיקת לקוח</button>
+    </div>`;
+
+  return bigBtn + stats + tasksSection + logSection + manage;
 }
 
 /* ---------- מסך: סיכום ---------- */

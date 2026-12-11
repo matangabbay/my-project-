@@ -248,3 +248,12 @@ input:focus, select:focus, textarea:focus { outline: 2px solid var(--primary); o
 
 .note-box { background: var(--primary-soft); border-radius: 12px; padding: 12px 14px; font-size: 15px; }
 .visually-hidden { position: absolute; width: 1px; height: 1px; opacity: 0; overflow: hidden; }
+
+/* כפתור מחיקה קטן (ברשימת לקוחות ומשימות) */
+.del-btn {
+  flex: none; width: 44px; height: 44px; border: 0; border-radius: 12px;
+  background: transparent; color: var(--muted); cursor: pointer;
+  display: grid; place-items: center;
+}
+.del-btn svg { width: 22px; height: 22px; fill: currentColor; }
+.del-btn:active { background: var(--stop-soft); color: var(--stop); }

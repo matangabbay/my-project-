@@ -9,14 +9,15 @@
  *              subtasks [{id, name, done}], due "YYYY-MM-DD"|null, dueTime "HH:MM"|null, priority high|normal|low }]
  *   entries: [{ id, clientId, taskId|null, date "YYYY-MM-DD", sec (משך בשניות), note }]
  *   timer:   { clientId, taskId|null, startedAt (זמן התחלה), snoozeUntil } או null
- *   meta:    { lastBackupAt, backupSnoozeUntil, badge, last {clientId, taskId, at} } – הגדרות, תזכורות ועבודה אחרונה
+ *   meta:    { lastBackupAt, backupSnoozeUntil, badge, last {clientId, taskId, at}, phrases [..], askNote }
+ *            – הגדרות, תזכורות, עבודה אחרונה, משפטים מוכנים לתיאור ושאלה על תיאור אחרי עצירה
  *
  * הטיימר שומר רק את שעת ההתחלה, ולכן הוא "ממשיך לספור" גם כשהאפליקציה סגורה:
  * בכל פתיחה מחשבים כמה זמן עבר מאז.
  */
 
 const STORAGE_KEY = 'work-hours-data-v1';
-const APP_VERSION = '1.4.0';
+const APP_VERSION = '1.5.0';
 
 /* ---------- כלי עזר ---------- */
 const $ = (sel, el = document) => el.querySelector(sel);
@@ -66,7 +67,8 @@ const ICON_TRASH = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 3h6l
 const ICON_STOP = '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="2.5"/></svg>';
 
 /* ---------- שמירה וטעינה ---------- */
-function emptyMeta() { return { lastBackupAt: Date.now(), backupSnoozeUntil: 0, badge: false }; }
+const DEFAULT_PHRASES = ['פגישה', 'שיחת טלפון', 'תיקונים', 'עבודה שוטפת', 'מיילים'];
+function emptyMeta() { return { lastBackupAt: Date.now(), backupSnoozeUntil: 0, badge: false, phrases: [...DEFAULT_PHRASES], askNote: true }; }
 function emptyData() { return { version: 1, clients: [], tasks: [], entries: [], timer: null, meta: emptyMeta() }; }
 const STATUSES = {
   doing: { label: 'בעבודה', icon: '🔨', rank: 0 },
@@ -128,6 +130,10 @@ function normalize(d) {
     lastBackupAt: Number(m.lastBackupAt) || Date.now(),
     backupSnoozeUntil: Number(m.backupSnoozeUntil) || 0,
     badge: !!m.badge,
+    phrases: Array.isArray(m.phrases)
+      ? m.phrases.map((x) => String(x).trim()).filter(Boolean).slice(0, 30)
+      : [...DEFAULT_PHRASES],
+    askNote: m.askNote !== false,
     last: m.last && clientIds.has(String(m.last.clientId))
       ? { clientId: String(m.last.clientId), taskId: taskIds.has(String(m.last.taskId)) ? String(m.last.taskId) : null, at: Number(m.last.at) || 0 }
       : null,
@@ -160,6 +166,21 @@ const clientTasks = (cid) => S.tasks.filter((t) => t.clientId === cid);
 const sumSec = (list) => list.reduce((a, e) => a + e.sec, 0);
 const amountFor = (sec, rate) => (rate ? (sec / 3600) * rate : null);
 const sortedClients = () => [...S.clients].sort((a, b) => a.name.localeCompare(b.name, 'he'));
+
+/** מתי עבדו על הלקוח לאחרונה (טיימר פעיל = עכשיו) */
+function lastActivity(cid) {
+  if (S.timer && S.timer.clientId === cid) return Infinity;
+  let t = S.meta.last && S.meta.last.clientId === cid ? S.meta.last.at : 0;
+  for (const e of S.entries) {
+    if (e.clientId === cid) t = Math.max(t, e.createdAt || 0, parseDate(e.date).getTime());
+  }
+  return t;
+}
+/** לקוחות לפי שימוש אחרון – מי שעבדת איתו לאחרונה למעלה. בלי פעילות – לפי א-ב בסוף */
+function recentClients() {
+  const act = new Map(S.clients.map((c) => [c.id, lastActivity(c.id)]));
+  return [...S.clients].sort((a, b) => (act.get(b.id) - act.get(a.id)) || a.name.localeCompare(b.name, 'he'));
+}
 const timerElapsed = () => (S.timer ? (Date.now() - S.timer.startedAt) / 1000 : 0);
 
 /** סדר משימות: פתוחות קודם, אחר כך לפי עדיפות, ואז לפי תאריך יעד */
@@ -275,9 +296,12 @@ function stopTimer({ silent = false, forgot = false } = {}) {
   save();
   if (!silent) {
     render();
-    if (entry) {
+    if (entry && (forgot || S.meta.askNote)) {
       toast(`נשמרו ${fmtDur(sec)} שעות ביומן`);
       openEntryForm(entry.id, { afterTimer: true, forgot }); // אפשרות להוסיף תיאור / לתקן משך
+    } else if (entry) {
+      // בלי חלון: הודעה עם כפתור להוספת תיאור למי שרוצה
+      toast(`נשמרו ${fmtDur(sec)} שעות ביומן`, { label: 'הוספת תיאור', run: () => openEntryForm(entry.id) });
     } else {
       toast('פחות מ-30 שניות – לא נשמר');
     }
@@ -374,6 +398,7 @@ function renderTimerBar() {
         <div class="timerbar-name">⏱️ ${esc(c ? c.name : '')}${t ? ' · ' + esc(t.name) : ''}</div>
         <div class="timerbar-time js-elapsed">${fmtClock(timerElapsed())}</div>
       </a>
+      <button class="plus-mini" dir="ltr" data-act="timer-back" data-min="5" aria-label="התחלתי לפני 5 דקות">+5</button>
       <button class="stop-mini" data-act="stop">עצירה</button>
     </div>`;
 }
@@ -381,7 +406,7 @@ function renderTimerBar() {
 /* ---------- מסך: לקוחות (ראשי) ---------- */
 function viewHome() {
   const month = monthOf(dateStr());
-  const clients = sortedClients();
+  const clients = recentClients();
   if (!clients.length) {
     return `
       <div class="empty">
@@ -456,6 +481,13 @@ function tasksPeek() {
   return `<a class="peek" href="#/tasks">${parts.join('<span class="dot">·</span>')}<span class="chev">‹</span></a>`;
 }
 
+/** "שכחתי להפעיל" – מוסיף דקות לטיימר הרץ */
+const timerBackRow = () => `
+  <div class="back-row">
+    <span class="muted small">התחלתי לפני:</span>
+    ${[5, 15, 30].map((m) => `<button class="chip-btn" data-act="timer-back" data-min="${m}">${m} דק׳</button>`).join('')}
+  </div>`;
+
 /* ---------- מסך: משימות (כל הלקוחות) ---------- */
 function viewTasks() {
   const open = S.tasks.filter((t) => !t.done);
@@ -494,6 +526,7 @@ function viewClient(c) {
       <div class="big-caption">${running
         ? (runTask ? `עובדים על <b>${esc(runTask.name)}</b>` : 'הטיימר רץ – ימשיך לספור גם כשהאפליקציה סגורה')
         : `החודש: <b class="num">${fmtDur(monthSec)}</b> שעות${c.rate ? ` · ${money(amountFor(monthSec, c.rate))}` : ''}`}</div>
+      ${running ? timerBackRow() : ''}
     </div>
     <div class="seg tabs">
       ${[['tasks', `משימות${openTasks.length ? ` (${openTasks.length})` : ''}`], ['log', 'יומן'], ['info', 'פרטים']].map(([k, l]) =>
@@ -623,6 +656,16 @@ function viewSettings() {
       <button class="btn primary block" data-act="backup">💾 גיבוי לקובץ</button>
       <p class="muted small" style="margin:0">גיבוי אחרון: ${new Date(S.meta.lastBackupAt).toLocaleDateString('he-IL')}</p>
     </div>
+    <div class="card stack">
+      <b>⏱️ עבודה עם הטיימר</b>
+      <button class="toggle-row" data-act="toggle-ask-note">
+        <span>לשאול על תיאור אחרי עצירה</span><span class="switch ${S.meta.askNote ? 'on' : ''}"></span>
+      </button>
+      <p class="muted small" style="margin:0">${S.meta.askNote
+        ? 'אחרי כל עצירה נפתח חלון להוספת תיאור.'
+        : 'אחרי עצירה מופיעה רק הודעה קטנה עם כפתור "הוספת תיאור".'}</p>
+      <button class="btn block" data-act="edit-phrases">✎ משפטים מוכנים לתיאור (${S.meta.phrases.length})</button>
+    </div>
     ${badgeCard()}
     <div class="card stack">
       <b>שחזור</b>
@@ -695,12 +738,31 @@ function closeSheet() {
 $('#overlay').addEventListener('click', (ev) => { if (ev.target.id === 'overlay') closeSheet(); });
 
 let toastTimer;
-function toast(msg) {
+let toastAction = null;
+/** הודעה קצרה בתחתית המסך. אפשר להוסיף כפתור, למשל "ביטול" */
+function toast(msg, action = null) {
   const el = $('#toast');
-  el.textContent = msg;
+  toastAction = action;
+  el.innerHTML = `<span>${esc(msg)}</span>${action ? `<button class="toast-btn" data-act="toast-action">${esc(action.label)}</button>` : ''}`;
   el.classList.remove('hidden');
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => el.classList.add('hidden'), 2600);
+  toastTimer = setTimeout(() => { el.classList.add('hidden'); toastAction = null; }, action ? 6000 : 2600);
+}
+
+/** מחיקה עם אפשרות ביטול: שומר עותק של הנתונים לפני המחיקה, וכפתור "ביטול" מחזיר אותם */
+function withUndo(msg, doDelete) {
+  const before = JSON.parse(JSON.stringify({ clients: S.clients, tasks: S.tasks, entries: S.entries, timer: S.timer }));
+  doDelete();
+  save(); closeSheet(); render();
+  toast(msg, {
+    label: 'ביטול',
+    run: () => {
+      S.clients = before.clients; S.tasks = before.tasks; S.entries = before.entries;
+      if (!S.timer && before.timer) S.timer = before.timer; // אם הטיימר נעצר בגלל המחיקה – מחזירים אותו
+      save(); render();
+      toast('המחיקה בוטלה ↩');
+    },
+  });
 }
 
 /* טופס לקוח (הוספה / עריכה) */
@@ -848,6 +910,29 @@ function openTaskForm(id) {
   });
 }
 
+/* עריכת המשפטים המוכנים – משפט בכל שורה */
+function openPhrasesForm() {
+  const sheet = openSheet(`
+    <h2>משפטים מוכנים לתיאור</h2>
+    <form data-form="phrases">
+      <label class="field"><span>משפט אחד בכל שורה. לחיצה על משפט בטופס השעות מוסיפה אותו לתיאור.</span>
+        <textarea name="list" rows="7">${esc(S.meta.phrases.join('\n'))}</textarea></label>
+      <div class="btn-row">
+        <button type="button" class="btn" data-act="close">ביטול</button>
+        <button type="submit" class="btn primary">שמירה</button>
+      </div>
+      <button type="button" class="btn ghost block" data-reset style="margin-top:6px">החזרה לברירת המחדל</button>
+    </form>`);
+  const form = $('form', sheet);
+  $('[data-reset]', form).addEventListener('click', () => { form.list.value = DEFAULT_PHRASES.join('\n'); });
+  form.addEventListener('submit', (ev) => {
+    ev.preventDefault();
+    S.meta.phrases = form.list.value.split('\n').map((x) => x.trim()).filter(Boolean).slice(0, 30);
+    save(); closeSheet(); render();
+    toast('נשמר');
+  });
+}
+
 /* שינוי סטטוס מהיר */
 function openStatusSheet(id) {
   const t = getTask(id);
@@ -924,12 +1009,12 @@ setInterval(checkForgottenTimer, 60000);
 function openEntryForm(id, opts = {}) {
   const e = id ? S.entries.find((x) => x.id === id) : null;
   if (!S.clients.length) { toast('קודם צריך להוסיף לקוח'); return; }
-  const clientId = e?.clientId || opts.clientId || (route().name === 'client' ? route().id : sortedClients()[0].id);
+  const clientId = e?.clientId || opts.clientId || (route().name === 'client' ? route().id : recentClients()[0].id);
   const totalMin = e ? Math.round(e.sec / 60) : 0;
   const initH = Math.floor(totalMin / 60);
   const initM = totalMin % 60;
 
-  const clientOptions = sortedClients().map((c) => `<option value="${esc(c.id)}" ${c.id === clientId ? 'selected' : ''}>${esc(c.name)}</option>`).join('');
+  const clientOptions = recentClients().map((c) => `<option value="${esc(c.id)}" ${c.id === clientId ? 'selected' : ''}>${esc(c.name)}</option>`).join('');
   const sheet = openSheet(`
     <h2>${opts.forgot ? 'כמה זמן עבדתם בפועל?' : opts.afterTimer ? 'נשמר! רוצים להוסיף תיאור?' : e ? 'עריכת רישום' : 'הוספת שעות'}</h2>
     ${opts.forgot ? '<p class="muted small" style="text-align:center;margin-top:-8px">תקנו את השעות והדקות למשך האמיתי</p>' : ''}
@@ -950,6 +1035,7 @@ function openEntryForm(id, opts = {}) {
       </div>
       <label class="field"><span>תיאור קצר</span>
         <textarea name="note" rows="2" placeholder="מה עשיתם?">${esc(e?.note || '')}</textarea></label>
+      ${S.meta.phrases.length ? `<div class="phrases">${S.meta.phrases.map((ph) => `<button type="button" class="chip-btn" data-phrase="${esc(ph)}">${esc(ph)}</button>`).join('')}</div>` : ''}
       <div class="btn-row">
         <button type="button" class="btn" data-act="close">${opts.afterTimer ? 'דילוג' : 'ביטול'}</button>
         <button type="submit" class="btn primary">שמירה</button>
@@ -966,6 +1052,11 @@ function openEntryForm(id, opts = {}) {
   };
   fillTasks();
   form.client.addEventListener('change', fillTasks);
+
+  $$('[data-phrase]', form).forEach((b) => b.addEventListener('click', () => {
+    const cur = form.note.value.trim();
+    form.note.value = cur ? `${cur}, ${b.dataset.phrase}` : b.dataset.phrase;
+  }));
 
   $$('[data-add]', form).forEach((b) => b.addEventListener('click', () => {
     const cur = (parseInt(form.h.value, 10) || 0) * 60 + (parseInt(form.m.value, 10) || 0) + Number(b.dataset.add);
@@ -1107,13 +1198,14 @@ document.addEventListener('click', (ev) => {
     case 'edit-client': openClientForm(id); break;
     case 'delete-client': {
       const c = getClient(id);
-      const n = S.entries.filter((e) => e.clientId === id).length;
-      if (!confirm(`למחוק את "${c.name}"?\nיימחקו גם ${n} רישומי שעות והמשימות שלו. אי אפשר לבטל.`)) return;
-      S.clients = S.clients.filter((x) => x.id !== id);
-      S.tasks = S.tasks.filter((x) => x.clientId !== id);
-      S.entries = S.entries.filter((x) => x.clientId !== id);
-      if (S.timer && S.timer.clientId === id) S.timer = null;
-      save(); closeSheet(); location.hash = '#/'; render();
+      if (!c) break;
+      if (route().name === 'client') history.replaceState(null, '', '#/');
+      withUndo(`"${c.name}" נמחק`, () => {
+        S.clients = S.clients.filter((x) => x.id !== id);
+        S.tasks = S.tasks.filter((x) => x.clientId !== id);
+        S.entries = S.entries.filter((x) => x.clientId !== id);
+        if (S.timer && S.timer.clientId === id) S.timer = null;
+      });
       break;
     }
     case 'toggle-done': {
@@ -1144,20 +1236,37 @@ document.addEventListener('click', (ev) => {
     case 'edit-task': openTaskForm(id); break;
     case 'delete-task': {
       const t = getTask(id);
-      if (!confirm(`למחוק את המשימה "${t.name}"?\n(השעות שנרשמו עליה יישארו ביומן, ללא משימה)`)) return;
-      S.tasks = S.tasks.filter((x) => x.id !== id);
-      S.entries.forEach((e) => { if (e.taskId === id) e.taskId = null; });
-      if (S.timer && S.timer.taskId === id) S.timer.taskId = null;
-      save(); closeSheet(); render();
+      if (!t) break;
+      withUndo(`המשימה "${t.name}" נמחקה`, () => {
+        S.tasks = S.tasks.filter((x) => x.id !== id);
+        S.entries.forEach((e) => { if (e.taskId === id) e.taskId = null; }); // השעות נשארות ביומן
+        if (S.timer && S.timer.taskId === id) S.timer.taskId = null;
+      });
       break;
     }
     case 'add-entry': openEntryForm(null, { clientId: el.dataset.client }); break;
     case 'edit-entry': openEntryForm(id); break;
     case 'delete-entry':
-      if (!confirm('למחוק את הרישום?')) return;
-      S.entries = S.entries.filter((x) => x.id !== id);
-      save(); closeSheet(); render();
+      withUndo('הרישום נמחק', () => { S.entries = S.entries.filter((x) => x.id !== id); });
       break;
+    case 'toast-action': {
+      const a = toastAction;
+      toastAction = null;
+      $('#toast').classList.add('hidden');
+      if (a) a.run();
+      break;
+    }
+    case 'timer-back': {
+      // "התחלתי לפני X דקות" – מקדים את שעת ההתחלה
+      if (!S.timer) break;
+      const min = Number(el.dataset.min);
+      S.timer.startedAt -= min * 60000;
+      save(); tick();
+      toast(`נוספו ${min} דקות לטיימר`);
+      break;
+    }
+    case 'toggle-ask-note': S.meta.askNote = !S.meta.askNote; save(); render(); break;
+    case 'edit-phrases': openPhrasesForm(); break;
     case 'month': summaryMonth = shiftMonth(summaryMonth, Number(el.dataset.d)); render(); break;
     case 'export-month':
       exportCSV(S.entries.filter((e) => monthOf(e.date) === summaryMonth), `work-hours-${summaryMonth}.csv`);

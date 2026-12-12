@@ -17,7 +17,7 @@
  */
 
 const STORAGE_KEY = 'work-hours-data-v1';
-const APP_VERSION = '1.5.0';
+const APP_VERSION = '1.5.1';
 
 /* ---------- כלי עזר ---------- */
 const $ = (sel, el = document) => el.querySelector(sel);
@@ -1006,6 +1006,7 @@ function checkForgottenTimer() {
 setInterval(checkForgottenTimer, 60000);
 
 /* טופס רישום שעות (הוספה ידנית / עריכה) */
+const NEW_TASK = '__new__'; // ערך מיוחד ברשימת המשימות: יצירת משימה חדשה
 function openEntryForm(id, opts = {}) {
   const e = id ? S.entries.find((x) => x.id === id) : null;
   if (!S.clients.length) { toast('קודם צריך להוסיף לקוח'); return; }
@@ -1016,11 +1017,13 @@ function openEntryForm(id, opts = {}) {
 
   const clientOptions = recentClients().map((c) => `<option value="${esc(c.id)}" ${c.id === clientId ? 'selected' : ''}>${esc(c.name)}</option>`).join('');
   const sheet = openSheet(`
-    <h2>${opts.forgot ? 'כמה זמן עבדתם בפועל?' : opts.afterTimer ? 'נשמר! רוצים להוסיף תיאור?' : e ? 'עריכת רישום' : 'הוספת שעות'}</h2>
+    <h2>${opts.forgot ? 'כמה זמן עבדתם בפועל?' : opts.afterTimer ? 'נשמר! לשייך למשימה ולהוסיף תיאור?' : e ? 'עריכת רישום' : 'הוספת שעות'}</h2>
     ${opts.forgot ? '<p class="muted small" style="text-align:center;margin-top:-8px">תקנו את השעות והדקות למשך האמיתי</p>' : ''}
     <form data-form="entry">
       <label class="field"><span>לקוח</span><select name="client">${clientOptions}</select></label>
       <label class="field"><span>משימה (לא חובה)</span><select name="task"></select></label>
+      <label class="field new-task hidden"><span>שם המשימה החדשה</span>
+        <input name="newTask" placeholder="למשל: הסכם שירות" autocomplete="off" enterkeyhint="done"></label>
       <label class="field"><span>תאריך</span><input name="date" type="date" required value="${e?.date || dateStr()}"></label>
       <div class="field" style="margin-bottom:14px"><span class="muted small" style="display:block;margin-bottom:6px">משך</span>
         <div class="dur-inputs">
@@ -1044,14 +1047,25 @@ function openEntryForm(id, opts = {}) {
     </form>`);
   const form = $('form', sheet);
 
+  const newTaskBox = $('.new-task', form);
+  const syncNewTask = () => {
+    const isNew = form.task.value === NEW_TASK;
+    newTaskBox.classList.toggle('hidden', !isNew);
+    if (isNew) setTimeout(() => form.newTask.focus(), 50);
+  };
   const fillTasks = () => {
     const cid = form.client.value;
     const sel = e && e.clientId === cid ? e.taskId : (opts.taskId || null);
+    const list = clientTasks(cid).filter((t) => !t.done || t.id === sel).sort(taskSort);
     form.task.innerHTML = '<option value="">ללא משימה</option>' +
-      clientTasks(cid).map((t) => `<option value="${esc(t.id)}" ${t.id === sel ? 'selected' : ''}>${esc(t.name)}${t.done ? ' ✓' : ''}</option>`).join('');
+      list.map((t) => `<option value="${esc(t.id)}" ${t.id === sel ? 'selected' : ''}>${esc(t.name)}${t.done ? ' ✓' : ''}</option>`).join('') +
+      `<option value="${NEW_TASK}">＋ משימה חדשה…</option>`;
+    syncNewTask();
   };
   fillTasks();
   form.client.addEventListener('change', fillTasks);
+  form.task.addEventListener('change', syncNewTask);
+  form.newTask.addEventListener('keydown', (ev) => { if (ev.key === 'Enter') { ev.preventDefault(); form.note.focus(); } });
 
   $$('[data-phrase]', form).forEach((b) => b.addEventListener('click', () => {
     const cur = form.note.value.trim();
@@ -1073,9 +1087,18 @@ function openEntryForm(id, opts = {}) {
     const sec = e && h === initH && m === initM ? e.sec : h * 3600 + m * 60;
     if (sec <= 0) { alert('יש להזין משך (שעות ו/או דקות)'); return; }
     if (!form.date.value) { alert('יש לבחור תאריך'); return; }
+    let taskId = form.task.value || null;
+    let created = null;
+    if (taskId === NEW_TASK) {
+      const name = form.newTask.value.trim();
+      if (!name) { alert('יש להקליד שם למשימה החדשה'); form.newTask.focus(); return; }
+      created = { id: uid(), clientId: form.client.value, name, status: 'doing', done: false, waitingSince: null, subtasks: [], due: null, dueTime: null, priority: 'normal' };
+      S.tasks.push(created);
+      taskId = created.id;
+    }
     const data = {
       clientId: form.client.value,
-      taskId: form.task.value || null,
+      taskId,
       date: form.date.value,
       sec,
       note: form.note.value.trim(),
@@ -1083,7 +1106,7 @@ function openEntryForm(id, opts = {}) {
     if (e) Object.assign(e, data);
     else S.entries.push({ id: uid(), createdAt: Date.now(), ...data });
     save(); closeSheet(); render();
-    toast('נשמר');
+    toast(created ? `נשמר ונוצרה המשימה "${created.name}"` : 'נשמר');
   });
 }
 

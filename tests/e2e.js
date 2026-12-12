@@ -140,6 +140,30 @@ const day = (n) => { const d = new Date(Date.now() + n * 864e5); return `${d.get
     d = await data();
     check('סימון כהושלם עוצר את הטיימר', d.timer === null && d.tasks.find((x) => x.name === 'הסכם').status === 'done');
 
+    console.log('יצירת משימה חדשה אחרי עצירת טיימר');
+    await go('#/settings');
+    await p.click('[data-act=toggle-ask-note]'); // מחזירים את חלון התיאור
+    await go('#/');
+    const beta = (await data()).clients.find((c) => c.name === 'לקוח בטא').id;
+    check('ללקוח בטא אין משימות', !(await data()).tasks.some((x) => x.clientId === beta));
+    await p.click('.crow:has-text("בטא") [data-act=toggle-client]');
+    await shiftTimer(20);
+    await p.click('.crow:has-text("בטא") [data-act=toggle-client]');
+    const opts = await p.$$eval('#sheet select[name=task] option', (os) => os.map((o) => o.textContent));
+    check('ברשימת המשימות יש "משימה חדשה" גם כשאין משימות', opts.length === 2 && opts[1].includes('משימה חדשה'), opts.join(','));
+    check('שדה השם מוסתר עד שבוחרים', await p.$eval('#sheet .new-task', (e) => e.classList.contains('hidden')));
+    await p.selectOption('#sheet select[name=task]', '__new__');
+    check('בחירה ב"משימה חדשה" מציגה שדה לשם', !(await p.$eval('#sheet .new-task', (e) => e.classList.contains('hidden'))));
+    await p.click('form[data-form=entry] button[type=submit]');
+    check('בלי שם – לא נשמרת משימה ריקה', !(await data()).tasks.some((x) => x.clientId === beta) && !(await p.$eval('#overlay', (e) => e.classList.contains('hidden'))));
+    await p.fill('#sheet input[name=newTask]', 'הסכם שכחתי');
+    await p.click('form[data-form=entry] button[type=submit]');
+    d = await data();
+    const nt = d.tasks.find((x) => x.name === 'הסכם שכחתי');
+    const newest = d.entries.filter((e) => e.clientId === beta).sort((a, b) => b.createdAt - a.createdAt)[0];
+    check('המשימה נוצרה אצל הלקוח הנכון', !!nt && nt.clientId === beta && nt.status === 'doing');
+    check('השעות שויכו למשימה החדשה', newest.taskId === nt.id && newest.sec >= 20 * 60);
+
     console.log('מחיקה וביטול');
     await go('#/');
     await p.click('#editBtn');

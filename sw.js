@@ -1,6 +1,6 @@
 // Service Worker: שומר עותק של קבצי האפליקציה כדי שתיפתח גם בלי אינטרנט.
 // כשיש אינטרנט – תמיד בודק מול השרת אם יש גרסה חדשה (ולא משתמש בעותק ישן).
-const CACHE = 'work-hours-v7';
+const CACHE = 'work-hours-v8';
 const ASSETS = [
   './', './index.html', './style.css', './app.js', './manifest.webmanifest',
   './icons/apple-touch-icon.png', './icons/icon-192.png', './icons/icon-512.png', './icons/favicon-32.png',

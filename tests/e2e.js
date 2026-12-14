@@ -50,7 +50,7 @@ const day = (n) => { const d = new Date(Date.now() + n * 864e5); return `${d.get
   const data = () => p.evaluate((k) => JSON.parse(localStorage.getItem(k)), KEY);
   const setData = async (obj) => { await p.evaluate(([k, v]) => localStorage.setItem(k, JSON.stringify(v)), [KEY, obj]); await p.reload(); await p.waitForTimeout(200); };
   const go = async (hash) => { await p.evaluate((h) => { location.hash = h; }, hash); await p.waitForTimeout(150); };
-  const shiftTimer = (min) => p.evaluate((m) => { S.timer.startedAt -= m * 60000; save(); }, min);
+  const shiftTimer = (min) => p.evaluate((m) => { S.timers.forEach((x) => { x.startedAt -= m * 60000; }); save(); }, min);
 
   try {
     await p.goto(URL);
@@ -74,14 +74,32 @@ const day = (n) => { const d = new Date(Date.now() + n * 864e5); return `${d.get
     check('הטיימר ממשיך לספור אחרי סגירה ופתיחה', /1:25:0\d/.test(shown), shown);
     check('לקוח עם טיימר פעיל מופיע ראשון', (await p.textContent('.crow .cc-name')) === 'חברת אלפא');
 
+    console.log('שני טיימרים במקביל והחלפה');
     await p.click('.crow:has-text("בטא") [data-act=toggle-client]');
+    check('הפעלה כשיש טיימר – מופיעה התראה', (await p.textContent('#sheet h2')).includes('כבר יש טיימר פעיל'));
+    check('בהתראה מופיע הטיימר הקיים עם הזמן שלו', /1:25:\d\d/.test(await p.textContent('#sheet .tchoice')));
+    check('לא הופעל טיימר שני לפני שבוחרים', (await data()).timers.length === 1);
+    await p.click('#sheet [data-act=timer-parallel]');
     let d = await data();
-    check('רק טיימר אחד – הקודם נעצר ונשמר', d.timer.clientId !== d.clients.find((c) => c.name === 'חברת אלפא').id && d.entries.length === 1);
+    check('"הפעלה במקביל" – שני טיימרים רצים', d.timers.length === 2 && d.entries.length === 0);
+    check('בפס העליון מוצגים שני הטיימרים', (await p.$$('#timerbar .timerbar-inner')).length === 2);
+    await p.evaluate(() => { S.clients.push({ id: 'g', name: 'לקוח גמא', rate: null, phone: '', email: '', notes: '' }); save(); render(); });
+    await p.click('.crow:has-text("גמא") [data-act=toggle-client]');
+    check('כשרצים שניים – אין אפשרות לטיימר שלישי, רק החלפה', !(await p.$('#sheet [data-act=timer-parallel]')) && (await p.$$('#sheet [data-act=timer-replace]')).length === 2);
+    await p.click('#sheet .tchoice:has-text("אלפא") [data-act=timer-replace]');
+    d = await data();
+    const alphaId = d.clients.find((c) => c.name === 'חברת אלפא').id;
+    check('החלפה: הטיימר של אלפא נעצר והזמן נשמר ביומן', !d.timers.some((x) => x.clientId === alphaId) && d.entries.some((e) => e.clientId === alphaId && e.sec >= 85 * 60));
+    check('החלפה: גמא הופעל ובטא ממשיך לרוץ', d.timers.length === 2 && d.timers.some((x) => x.clientId === 'g') && d.timers.some((x) => x.clientId !== 'g'));
+    await p.click('#timerbar .timerbar-inner:has-text("גמא") [data-act=stop]');
+    await p.evaluate(() => { S.clients = S.clients.filter((c) => c.id !== 'g'); save(); render(); });
+    d = await data();
+    check('עצירה מהפס עוצרת רק את הטיימר הזה', d.timers.length === 1 && d.entries.length === 1);
 
     console.log('"התחלתי לפני" ועצירה');
-    const before = d.timer.startedAt;
+    const before = d.timers[0].startedAt;
     await p.click('#timerbar [data-act=timer-back]');
-    check('כפתור +5 מקדים את ההתחלה ב-5 דקות', (await data()).timer.startedAt === before - 5 * 60000);
+    check('כפתור +5 מקדים את ההתחלה ב-5 דקות', (await data()).timers[0].startedAt === before - 5 * 60000);
     await shiftTimer(10);
     await p.click('#timerbar [data-act=stop]');
     check('אחרי עצירה נפתח חלון תיאור', (await p.textContent('#sheet h2')).includes('תיאור'));
@@ -138,7 +156,7 @@ const day = (n) => { const d = new Date(Date.now() + n * 864e5); return `${d.get
     check('הפעלת טיימר על משימה ממתינה מעבירה ל"בעבודה"', t.status === 'doing' && !t.waitingSince);
     await p.click('.trow:has-text("הסכם") [data-act=toggle-done]');
     d = await data();
-    check('סימון כהושלם עוצר את הטיימר', d.timer === null && d.tasks.find((x) => x.name === 'הסכם').status === 'done');
+    check('סימון כהושלם עוצר את הטיימר', d.timers.length === 0 && d.tasks.find((x) => x.name === 'הסכם').status === 'done');
 
     console.log('יצירת משימה חדשה אחרי עצירת טיימר');
     await go('#/settings');
@@ -195,14 +213,15 @@ const day = (n) => { const d = new Date(Date.now() + n * 864e5); return `${d.get
       clients: [{ id: 'a', name: 'ישן', rate: 100 }],
       tasks: [{ id: 't1', clientId: 'a', name: 'משימה ישנה', done: true }, { id: 't2', clientId: 'a', name: 'פתוחה', done: false, due: day(-1) }],
       entries: [{ id: 'e1', clientId: 'a', taskId: 't1', date: day(0), sec: 3600, note: 'x' }],
-      timer: null,
+      timer: { clientId: 'a', taskId: null, startedAt: Date.now() - 60000 }, // טיימר יחיד בפורמט הישן
     });
     d = await p.evaluate(() => S);
     check('נתונים מגרסה ראשונה נטענים ומקבלים סטטוס', d.tasks[0].status === 'done' && d.tasks[1].status === 'todo' && Array.isArray(d.meta.phrases));
+    check('טיימר בפורמט הישן ממשיך לרוץ אחרי העדכון', d.timers.length === 1 && d.timers[0].clientId === 'a' && !!d.timers[0].id);
     check('משימה באיחור מופיעה במסך הראשי', (await p.textContent('.peek')).includes('לטיפול בקרוב'));
 
     console.log('טיימר שנשכח');
-    await p.evaluate(() => { startTimer('a'); S.timer.startedAt -= 9 * 3600e3; save(); });
+    await p.evaluate(() => { S.timers[0].startedAt -= 9 * 3600e3; save(); });
     await p.reload(); await p.waitForTimeout(400);
     check('אחרי 9 שעות האפליקציה שואלת אם שכחת לעצור', !!(await p.$('text=שכחתם לעצור')));
 

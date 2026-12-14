@@ -8,16 +8,16 @@
  *   tasks:   [{ id, clientId, name, status todo|doing|waiting|done, done (=status done), waitingSince,
  *              subtasks [{id, name, done}], due "YYYY-MM-DD"|null, dueTime "HH:MM"|null, priority high|normal|low }]
  *   entries: [{ id, clientId, taskId|null, date "YYYY-MM-DD", sec (משך בשניות), note }]
- *   timer:   { clientId, taskId|null, startedAt (זמן התחלה), snoozeUntil } או null
+ *   timers:  [{ id, clientId, taskId|null, startedAt (זמן התחלה), snoozeUntil }] – עד 2 טיימרים במקביל
  *   meta:    { lastBackupAt, backupSnoozeUntil, badge, last {clientId, taskId, at}, phrases [..], askNote }
  *            – הגדרות, תזכורות, עבודה אחרונה, משפטים מוכנים לתיאור ושאלה על תיאור אחרי עצירה
  *
- * הטיימר שומר רק את שעת ההתחלה, ולכן הוא "ממשיך לספור" גם כשהאפליקציה סגורה:
+ * כל טיימר שומר רק את שעת ההתחלה, ולכן הוא "ממשיך לספור" גם כשהאפליקציה סגורה:
  * בכל פתיחה מחשבים כמה זמן עבר מאז.
  */
 
 const STORAGE_KEY = 'work-hours-data-v1';
-const APP_VERSION = '1.5.1';
+const APP_VERSION = '1.6.0';
 
 /* ---------- כלי עזר ---------- */
 const $ = (sel, el = document) => el.querySelector(sel);
@@ -69,7 +69,8 @@ const ICON_STOP = '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="5"
 /* ---------- שמירה וטעינה ---------- */
 const DEFAULT_PHRASES = ['פגישה', 'שיחת טלפון', 'תיקונים', 'עבודה שוטפת', 'מיילים'];
 function emptyMeta() { return { lastBackupAt: Date.now(), backupSnoozeUntil: 0, badge: false, phrases: [...DEFAULT_PHRASES], askNote: true }; }
-function emptyData() { return { version: 1, clients: [], tasks: [], entries: [], timer: null, meta: emptyMeta() }; }
+function emptyData() { return { version: 1, clients: [], tasks: [], entries: [], timers: [], meta: emptyMeta() }; }
+const MAX_TIMERS = 2;
 const STATUSES = {
   doing: { label: 'בעבודה', icon: '🔨', rank: 0 },
   todo: { label: 'לביצוע', icon: '📝', rank: 1 },
@@ -118,13 +119,16 @@ function normalize(d) {
       date: e.date, sec: Math.round(Number(e.sec)), note: String(e.note || ''),
       createdAt: Number(e.createdAt) || 0,
     }));
-  const t = d.timer;
-  if (t && clientIds.has(String(t.clientId)) && Number(t.startedAt) > 0) {
-    out.timer = {
-      clientId: String(t.clientId), taskId: taskIds.has(String(t.taskId)) ? String(t.taskId) : null,
+  // גרסאות קודמות שמרו טיימר אחד בשם timer – ממירים לרשימה
+  const rawTimers = Array.isArray(d.timers) ? d.timers : (d.timer ? [d.timer] : []);
+  out.timers = rawTimers
+    .filter((t) => t && clientIds.has(String(t.clientId)) && Number(t.startedAt) > 0)
+    .slice(0, MAX_TIMERS)
+    .map((t) => ({
+      id: String(t.id || uid()), clientId: String(t.clientId),
+      taskId: taskIds.has(String(t.taskId)) ? String(t.taskId) : null,
       startedAt: Number(t.startedAt), snoozeUntil: Number(t.snoozeUntil) || 0,
-    };
-  }
+    }));
   const m = d.meta && typeof d.meta === 'object' ? d.meta : {};
   out.meta = {
     lastBackupAt: Number(m.lastBackupAt) || Date.now(),
@@ -169,7 +173,7 @@ const sortedClients = () => [...S.clients].sort((a, b) => a.name.localeCompare(b
 
 /** מתי עבדו על הלקוח לאחרונה (טיימר פעיל = עכשיו) */
 function lastActivity(cid) {
-  if (S.timer && S.timer.clientId === cid) return Infinity;
+  if (S.timers.some((x) => x.clientId === cid)) return Infinity;
   let t = S.meta.last && S.meta.last.clientId === cid ? S.meta.last.at : 0;
   for (const e of S.entries) {
     if (e.clientId === cid) t = Math.max(t, e.createdAt || 0, parseDate(e.date).getTime());
@@ -181,7 +185,19 @@ function recentClients() {
   const act = new Map(S.clients.map((c) => [c.id, lastActivity(c.id)]));
   return [...S.clients].sort((a, b) => (act.get(b.id) - act.get(a.id)) || a.name.localeCompare(b.name, 'he'));
 }
-const timerElapsed = () => (S.timer ? (Date.now() - S.timer.startedAt) / 1000 : 0);
+const elapsedOf = (tm) => (tm ? (Date.now() - tm.startedAt) / 1000 : 0);
+const getTimer = (id) => S.timers.find((x) => x.id === id);
+/** הטיימר שרץ על לקוח (ואם ניתן taskId – על המשימה הזו בדיוק) */
+function timerFor(clientId, taskId) {
+  return S.timers.find((x) => x.clientId === clientId && (taskId === undefined || (x.taskId || null) === (taskId || null))) || null;
+}
+const timerLabel = (tm) => {
+  const c = getClient(tm.clientId);
+  const t = tm.taskId ? getTask(tm.taskId) : null;
+  return `${c ? c.name : ''}${t ? ' · ' + t.name : ''}`;
+};
+/** תגית שמתעדכנת כל שנייה עם הזמן של טיימר מסוים */
+const elapsedSpan = (tm, cls = '') => `<span class="js-elapsed ltr num ${cls}" data-tid="${esc(tm.id)}">${fmtClock(elapsedOf(tm))}</span>`;
 
 /** סדר משימות: פתוחות קודם, אחר כך לפי עדיפות, ואז לפי תאריך יעד */
 function taskSort(a, b) {
@@ -235,7 +251,7 @@ function taskMeta(t, { showClient = false, sec = null } = {}) {
 function taskRow(t, { showClient = false, entries = null } = {}) {
   const run = isRunning(t.clientId, t.id);
   const sec = entries ? sumSec(entries.filter((e) => e.taskId === t.id)) : null;
-  const meta = run ? '<b style="color:var(--go)">פועל <span class="js-elapsed ltr num"></span></b>' : taskMeta(t, { showClient, sec });
+  const meta = run ? `<b style="color:var(--go)">פועל ${elapsedSpan(timerFor(t.clientId, t.id))}</b>` : taskMeta(t, { showClient, sec });
   return `
     <div class="trow ${t.done ? 'done' : ''} ${run ? 'running' : ''}">
       <button class="check ${t.done ? 'on' : ''}" data-act="toggle-done" data-id="${esc(t.id)}" aria-label="סימון כהושלם">${t.done ? '✓' : ''}</button>
@@ -262,13 +278,19 @@ const lateCount = () => S.tasks.filter((t) => !t.done && t.due && daysUntil(t.du
 
 /* ---------- טיימר ---------- */
 function isRunning(clientId, taskId) {
-  if (!S.timer || S.timer.clientId !== clientId) return false;
-  return taskId === undefined ? true : (S.timer.taskId || null) === (taskId || null);
+  return !!timerFor(clientId, taskId);
 }
 
+/** בקשה להפעיל טיימר. אם כבר רץ טיימר – שואלים: להחליף או להפעיל במקביל */
 function startTimer(clientId, taskId = null) {
-  if (S.timer) stopTimer({ silent: true }); // רק טיימר אחד בכל פעם
-  S.timer = { clientId, taskId, startedAt: Date.now() };
+  if (timerFor(clientId, taskId)) return; // כבר רץ בדיוק על זה
+  if (!S.timers.length) { beginTimer(clientId, taskId); return; }
+  openTimerChoice(clientId, taskId);
+}
+
+/** מפעיל טיימר חדש בפועל */
+function beginTimer(clientId, taskId = null) {
+  S.timers.push({ id: uid(), clientId, taskId, startedAt: Date.now(), snoozeUntil: 0 });
   const t = taskId ? getTask(taskId) : null;
   let note = '';
   if (t && (t.status === 'todo' || t.status === 'waiting')) {
@@ -278,19 +300,45 @@ function startTimer(clientId, taskId = null) {
   save();
   render();
   const c = getClient(clientId);
-  toast(`⏱️ הטיימר הופעל: ${t ? t.name : c ? c.name : ''}${note}`);
+  toast(`⏱️ ${S.timers.length > 1 ? 'טיימר נוסף הופעל' : 'הטיימר הופעל'}: ${t ? t.name : c ? c.name : ''}${note}`);
 }
 
-/** עוצר את הטיימר ושומר רישום ביומן. מחזיר את הרישום שנוצר (או null). */
-function stopTimer({ silent = false, forgot = false } = {}) {
-  const t = S.timer;
-  if (!t) return null;
-  const sec = Math.round((Date.now() - t.startedAt) / 1000);
-  S.timer = null;
-  S.meta.last = { clientId: t.clientId, taskId: t.taskId || null, at: Date.now() };
+/** חלון בחירה כשכבר רץ טיימר: החלפה (שומר את הזמן שנספר) או הפעלה במקביל */
+function openTimerChoice(clientId, taskId) {
+  const c = getClient(clientId);
+  const t = taskId ? getTask(taskId) : null;
+  const newName = t ? `${t.name} · ${c ? c.name : ''}` : (c ? c.name : '');
+  const full = S.timers.length >= MAX_TIMERS;
+  openSheet(`
+    <h2>⏱️ ${full ? 'כבר רצים שני טיימרים' : 'כבר יש טיימר פעיל'}</h2>
+    <p class="muted" style="text-align:center;margin-top:-6px">רוצים להפעיל טיימר על <b style="color:var(--text)">${esc(newName)}</b></p>
+    <div class="card list" style="margin-bottom:12px">
+      ${S.timers.map((tm) => `
+        <div class="tchoice">
+          <div class="tc-main">
+            <div class="tc-name">${esc(timerLabel(tm))}</div>
+            <div class="tc-time">${elapsedSpan(tm)}</div>
+          </div>
+          <button class="btn small" data-act="timer-replace" data-tid="${esc(tm.id)}" data-client="${esc(clientId)}" data-task="${esc(taskId || '')}">החלפה</button>
+        </div>`).join('')}
+    </div>
+    <p class="muted small" style="margin:0 4px 14px">"החלפה" עוצרת את הטיימר הקיים, שומרת ביומן את הזמן שנספר עד עכשיו, ומפעילה את החדש.</p>
+    <div class="stack">
+      ${full ? '' : `<button class="btn primary block" data-act="timer-parallel" data-client="${esc(clientId)}" data-task="${esc(taskId || '')}">▶ הפעלה במקביל (שני טיימרים)</button>`}
+      <button class="btn ghost block" data-act="close">ביטול</button>
+    </div>`);
+}
+
+/** עוצר טיימר ושומר רישום ביומן. מחזיר את הרישום שנוצר (או null). */
+function stopTimer(timerId, { silent = false, forgot = false } = {}) {
+  const tm = getTimer(timerId);
+  if (!tm) return null;
+  const sec = Math.round((Date.now() - tm.startedAt) / 1000);
+  S.timers = S.timers.filter((x) => x.id !== timerId);
+  S.meta.last = { clientId: tm.clientId, taskId: tm.taskId || null, at: Date.now() };
   let entry = null;
   if (sec >= 30) {
-    entry = { id: uid(), clientId: t.clientId, taskId: t.taskId || null, date: dateStr(new Date(t.startedAt)), sec, note: '', createdAt: Date.now() };
+    entry = { id: uid(), clientId: tm.clientId, taskId: tm.taskId || null, date: dateStr(new Date(tm.startedAt)), sec, note: '', createdAt: Date.now() };
     S.entries.push(entry);
   }
   save();
@@ -305,24 +353,37 @@ function stopTimer({ silent = false, forgot = false } = {}) {
     } else {
       toast('פחות מ-30 שניות – לא נשמר');
     }
-  } else if (entry) {
-    const c = getClient(t.clientId);
-    toast(`הטיימר הקודם נעצר ונשמר (${c ? c.name : ''}, ${fmtDur(sec)})`);
   }
   return entry;
 }
 
+/** עוצר טיימר אחד ומפעיל במקומו טיימר חדש – הזמן שנספר נשמר ביומן */
+function replaceTimer(oldId, clientId, taskId) {
+  const old = getTimer(oldId);
+  if (!old) return;
+  const label = timerLabel(old);
+  const entry = stopTimer(oldId, { silent: true });
+  closeSheet();
+  beginTimer(clientId, taskId);
+  if (entry) {
+    toast(`"${label}" נעצר ונשמרו ${fmtDur(entry.sec)} שעות`, { label: 'הוספת תיאור', run: () => openEntryForm(entry.id) });
+  }
+}
+
+/** לחיצה על כפתור הפעלה/עצירה של משימה */
 function toggleTimer(clientId, taskId = null) {
-  // אם הטיימר כבר רץ על אותו לקוח/משימה – עוצרים. אחרת – מתחילים (ועוצרים קודם).
-  if (S.timer && S.timer.clientId === clientId && (S.timer.taskId || null) === (taskId || null)) stopTimer();
+  const tm = timerFor(clientId, taskId);
+  if (tm) stopTimer(tm.id);
   else startTimer(clientId, taskId);
 }
 
-/* עדכון הספירה בכל שנייה */
+/* עדכון הספירה בכל שנייה – כל תגית לפי הטיימר שלה */
 function tick() {
-  if (!S.timer) return;
-  const txt = fmtClock(timerElapsed());
-  $$('.js-elapsed').forEach((el) => { el.textContent = txt; });
+  if (!S.timers.length) return;
+  $$('.js-elapsed').forEach((el) => {
+    const tm = getTimer(el.dataset.tid);
+    if (tm) el.textContent = fmtClock(elapsedOf(tm));
+  });
 }
 setInterval(tick, 1000);
 
@@ -385,22 +446,20 @@ function render() {
 
 function renderTimerBar() {
   const bar = $('#timerbar');
-  if (!S.timer) { bar.classList.add('hidden'); bar.innerHTML = ''; return; }
-  const c = getClient(S.timer.clientId);
-  const t = S.timer.taskId ? getTask(S.timer.taskId) : null;
-  // אם כבר נמצאים במסך של אותו לקוח – הכפתור הגדול מספיק
+  // במסך של לקוח – הטיימרים שלו מוצגים בכפתור הגדול, לכן לא חוזרים עליהם בפס
   const r = route();
-  if (r.name === 'client' && r.id === S.timer.clientId) { bar.classList.add('hidden'); return; }
+  const list = S.timers.filter((tm) => !(r.name === 'client' && r.id === tm.clientId));
+  if (!list.length) { bar.classList.add('hidden'); bar.innerHTML = ''; return; }
   bar.classList.remove('hidden');
-  bar.innerHTML = `
+  bar.innerHTML = list.map((tm) => `
     <div class="timerbar-inner">
-      <a class="timerbar-info" href="#/client/${encodeURIComponent(S.timer.clientId)}">
-        <div class="timerbar-name">⏱️ ${esc(c ? c.name : '')}${t ? ' · ' + esc(t.name) : ''}</div>
-        <div class="timerbar-time js-elapsed">${fmtClock(timerElapsed())}</div>
+      <a class="timerbar-info" href="#/client/${encodeURIComponent(tm.clientId)}">
+        <div class="timerbar-name">⏱️ ${esc(timerLabel(tm))}</div>
+        <div class="timerbar-time">${elapsedSpan(tm)}</div>
       </a>
-      <button class="plus-mini" dir="ltr" data-act="timer-back" data-min="5" aria-label="התחלתי לפני 5 דקות">+5</button>
-      <button class="stop-mini" data-act="stop">עצירה</button>
-    </div>`;
+      <button class="plus-mini" dir="ltr" data-act="timer-back" data-tid="${esc(tm.id)}" data-min="5" aria-label="התחלתי לפני 5 דקות">+5</button>
+      <button class="stop-mini" data-act="stop" data-tid="${esc(tm.id)}">עצירה</button>
+    </div>`).join('');
 }
 
 /* ---------- מסך: לקוחות (ראשי) ---------- */
@@ -417,11 +476,12 @@ function viewHome() {
   }
   const rows = clients.map((c) => {
     const sec = sumSec(S.entries.filter((e) => e.clientId === c.id && monthOf(e.date) === month));
-    const running = isRunning(c.id);
-    const t = running && S.timer.taskId ? getTask(S.timer.taskId) : null;
+    const tm = timerFor(c.id);
+    const running = !!tm;
+    const t = tm && tm.taskId ? getTask(tm.taskId) : null;
     const open = clientTasks(c.id).filter((x) => !x.done).length;
     const sub = running
-      ? `<b style="color:var(--go)">פועל <span class="js-elapsed ltr num"></span></b>${t ? ' · ' + esc(t.name) : ''}`
+      ? `<b style="color:var(--go)">פועל ${elapsedSpan(tm)}</b>${t ? ' · ' + esc(t.name) : ''}`
       : `<span class="num">${fmtDur(sec)}</span> החודש${open ? ` · ${open} משימות` : ''}`;
     return `
       <div class="crow ${running ? 'running' : ''}">
@@ -455,7 +515,7 @@ function backupBanner() {
 /** "המשך מאיפה שהפסקת" – מפעיל שוב את העבודה האחרונה בלחיצה */
 function resumeCard() {
   const last = S.meta.last;
-  if (S.timer || !last) return '';
+  if (S.timers.length || !last) return '';
   const c = getClient(last.clientId);
   const t = last.taskId ? getTask(last.taskId) : null;
   if (!c || (t && t.done)) return '';
@@ -482,10 +542,10 @@ function tasksPeek() {
 }
 
 /** "שכחתי להפעיל" – מוסיף דקות לטיימר הרץ */
-const timerBackRow = () => `
+const timerBackRow = (tm) => `
   <div class="back-row">
     <span class="muted small">התחלתי לפני:</span>
-    ${[5, 15, 30].map((m) => `<button class="chip-btn" data-act="timer-back" data-min="${m}">${m} דק׳</button>`).join('')}
+    ${[5, 15, 30].map((m) => `<button class="chip-btn" data-act="timer-back" data-tid="${esc(tm.id)}" data-min="${m}">${m} דק׳</button>`).join('')}
   </div>`;
 
 /* ---------- מסך: משימות (כל הלקוחות) ---------- */
@@ -512,8 +572,10 @@ function viewClient(c) {
   const month = monthOf(dateStr());
   const entries = S.entries.filter((e) => e.clientId === c.id);
   const monthSec = sumSec(entries.filter((e) => monthOf(e.date) === month));
-  const running = isRunning(c.id);
-  const runTask = running && S.timer.taskId ? getTask(S.timer.taskId) : null;
+  const myTimers = S.timers.filter((x) => x.clientId === c.id);
+  const tm = myTimers[0] || null;
+  const running = !!tm;
+  const runTask = tm && tm.taskId ? getTask(tm.taskId) : null;
   const tasks = clientTasks(c.id).sort(taskSort);
   const openTasks = tasks.filter((t) => !t.done);
 
@@ -521,12 +583,13 @@ function viewClient(c) {
     <div class="big-timer">
       <button class="big-btn ${running ? 'running' : ''}" data-act="toggle-client" data-id="${esc(c.id)}">
         ${running ? ICON_STOP : ICON_PLAY}
-        ${running ? '<span class="big-time js-elapsed"></span><span class="big-label">עצירה</span>' : '<span class="big-label">התחלה</span>'}
+        ${running ? `${elapsedSpan(tm, 'big-time')}<span class="big-label">עצירה</span>` : '<span class="big-label">התחלה</span>'}
       </button>
       <div class="big-caption">${running
         ? (runTask ? `עובדים על <b>${esc(runTask.name)}</b>` : 'הטיימר רץ – ימשיך לספור גם כשהאפליקציה סגורה')
+          + (myTimers.length > 1 ? `<div class="small">ועוד טיימר על <b>${esc(timerLabel(myTimers[1]))}</b> ${elapsedSpan(myTimers[1])}</div>` : '')
         : `החודש: <b class="num">${fmtDur(monthSec)}</b> שעות${c.rate ? ` · ${money(amountFor(monthSec, c.rate))}` : ''}`}</div>
-      ${running ? timerBackRow() : ''}
+      ${running ? timerBackRow(tm) : ''}
     </div>
     <div class="seg tabs">
       ${[['tasks', `משימות${openTasks.length ? ` (${openTasks.length})` : ''}`], ['log', 'יומן'], ['info', 'פרטים']].map(([k, l]) =>
@@ -751,14 +814,19 @@ function toast(msg, action = null) {
 
 /** מחיקה עם אפשרות ביטול: שומר עותק של הנתונים לפני המחיקה, וכפתור "ביטול" מחזיר אותם */
 function withUndo(msg, doDelete) {
-  const before = JSON.parse(JSON.stringify({ clients: S.clients, tasks: S.tasks, entries: S.entries, timer: S.timer }));
+  const before = JSON.parse(JSON.stringify({ clients: S.clients, tasks: S.tasks, entries: S.entries, timers: S.timers }));
   doDelete();
   save(); closeSheet(); render();
   toast(msg, {
     label: 'ביטול',
     run: () => {
       S.clients = before.clients; S.tasks = before.tasks; S.entries = before.entries;
-      if (!S.timer && before.timer) S.timer = before.timer; // אם הטיימר נעצר בגלל המחיקה – מחזירים אותו
+      // טיימרים שנעצרו בגלל המחיקה – מחזירים (בלי לעבור את המקסימום)
+      for (const tm of before.timers) {
+        if (S.timers.length >= MAX_TIMERS) break;
+        const cur = S.timers.find((x) => x.id === tm.id);
+        if (cur) cur.taskId = tm.taskId; else S.timers.push(tm);
+      }
       save(); render();
       toast('המחיקה בוטלה ↩');
     },
@@ -991,16 +1059,16 @@ function addToCalendar(t) {
 /* ---------- טיימר שנשכח ---------- */
 const FORGOT_HOURS = 8;
 function checkForgottenTimer() {
-  if (!S.timer || !$('#overlay').classList.contains('hidden')) return;
-  if (timerElapsed() < FORGOT_HOURS * 3600 || Date.now() < (S.timer.snoozeUntil || 0)) return;
-  const c = getClient(S.timer.clientId);
+  if (!S.timers.length || !$('#overlay').classList.contains('hidden')) return;
+  const tm = S.timers.find((x) => elapsedOf(x) >= FORGOT_HOURS * 3600 && Date.now() >= (x.snoozeUntil || 0));
+  if (!tm) return;
   openSheet(`
     <h2>⏰ שכחתם לעצור את הטיימר?</h2>
-    <p style="text-align:center">הטיימר של <b>${esc(c ? c.name : '')}</b> רץ כבר<br>
-      <span style="font-size:28px;font-weight:700" class="js-elapsed ltr num">${fmtClock(timerElapsed())}</span></p>
+    <p style="text-align:center">הטיימר של <b>${esc(timerLabel(tm))}</b> רץ כבר<br>
+      <span style="font-size:28px;font-weight:700">${elapsedSpan(tm)}</span></p>
     <div class="stack">
-      <button class="btn primary block" data-act="forgot-fix">עצירה ותיקון השעות</button>
-      <button class="btn block" data-act="forgot-snooze">אני עדיין עובד/ת</button>
+      <button class="btn primary block" data-act="forgot-fix" data-tid="${esc(tm.id)}">עצירה ותיקון השעות</button>
+      <button class="btn block" data-act="forgot-snooze" data-tid="${esc(tm.id)}">אני עדיין עובד/ת</button>
     </div>`);
 }
 setInterval(checkForgottenTimer, 60000);
@@ -1214,8 +1282,15 @@ document.addEventListener('click', (ev) => {
 
   switch (act) {
     case 'close': closeSheet(); break;
-    case 'stop': stopTimer(); break;
-    case 'toggle-client': if (isRunning(id)) stopTimer(); else startTimer(id, null); break; // עוצר גם אם רץ על משימה של הלקוח
+    case 'stop': stopTimer(el.dataset.tid); break;
+    case 'toggle-client': {
+      // הכפתור של הלקוח עוצר את הטיימר שלו (גם אם הוא רץ על משימה), או מפעיל חדש
+      const tm = timerFor(id);
+      if (tm) stopTimer(tm.id); else startTimer(id, null);
+      break;
+    }
+    case 'timer-replace': replaceTimer(el.dataset.tid, el.dataset.client, el.dataset.task || null); break;
+    case 'timer-parallel': closeSheet(); beginTimer(el.dataset.client, el.dataset.task || null); break;
     case 'toggle-task': { const t = getTask(id); if (t) toggleTimer(t.clientId, t.id); break; }
     case 'add-client': openClientForm(); break;
     case 'edit-client': openClientForm(id); break;
@@ -1227,7 +1302,7 @@ document.addEventListener('click', (ev) => {
         S.clients = S.clients.filter((x) => x.id !== id);
         S.tasks = S.tasks.filter((x) => x.clientId !== id);
         S.entries = S.entries.filter((x) => x.clientId !== id);
-        if (S.timer && S.timer.clientId === id) S.timer = null;
+        S.timers = S.timers.filter((x) => x.clientId !== id);
       });
       break;
     }
@@ -1235,7 +1310,7 @@ document.addEventListener('click', (ev) => {
       const t = getTask(id);
       if (!t) break;
       setStatus(t, t.done ? 'todo' : 'done');
-      if (t.done && isRunning(t.clientId, t.id)) stopTimer({ silent: true });
+      if (t.done && timerFor(t.clientId, t.id)) stopTimer(timerFor(t.clientId, t.id).id, { silent: true });
       save(); render();
       if (t.done) toast('✅ המשימה הושלמה');
       break;
@@ -1246,7 +1321,7 @@ document.addEventListener('click', (ev) => {
       const t = getTask(id);
       if (!t) break;
       setStatus(t, el.dataset.st);
-      if (t.done && isRunning(t.clientId, t.id)) stopTimer({ silent: true });
+      if (t.done && timerFor(t.clientId, t.id)) stopTimer(timerFor(t.clientId, t.id).id, { silent: true });
       save(); closeSheet(); render();
       toast(`${STATUSES[t.status].icon} ${STATUSES[t.status].label}`);
       break;
@@ -1263,7 +1338,7 @@ document.addEventListener('click', (ev) => {
       withUndo(`המשימה "${t.name}" נמחקה`, () => {
         S.tasks = S.tasks.filter((x) => x.id !== id);
         S.entries.forEach((e) => { if (e.taskId === id) e.taskId = null; }); // השעות נשארות ביומן
-        if (S.timer && S.timer.taskId === id) S.timer.taskId = null;
+        S.timers.forEach((x) => { if (x.taskId === id) x.taskId = null; });
       });
       break;
     }
@@ -1281,9 +1356,10 @@ document.addEventListener('click', (ev) => {
     }
     case 'timer-back': {
       // "התחלתי לפני X דקות" – מקדים את שעת ההתחלה
-      if (!S.timer) break;
+      const tm = getTimer(el.dataset.tid);
+      if (!tm) break;
       const min = Number(el.dataset.min);
-      S.timer.startedAt -= min * 60000;
+      tm.startedAt -= min * 60000;
       save(); tick();
       toast(`נוספו ${min} דקות לטיימר`);
       break;
@@ -1300,11 +1376,13 @@ document.addEventListener('click', (ev) => {
     case 'snooze-backup': S.meta.backupSnoozeUntil = Date.now() + 3 * DAY_MS; save(); render(); break;
     case 'badge-on': enableBadge(); break;
     case 'badge-off': S.meta.badge = false; save(); render(); break;
-    case 'forgot-fix': closeSheet(); stopTimer({ forgot: true }); break;
-    case 'forgot-snooze':
-      if (S.timer) { S.timer.snoozeUntil = Date.now() + 4 * 3600 * 1000; save(); }
+    case 'forgot-fix': closeSheet(); stopTimer(el.dataset.tid, { forgot: true }); break;
+    case 'forgot-snooze': {
+      const tm = getTimer(el.dataset.tid);
+      if (tm) { tm.snoozeUntil = Date.now() + 4 * 3600 * 1000; save(); }
       closeSheet();
       break;
+    }
     case 'wipe':
       if (!confirm('למחוק את כל הנתונים? מומלץ לגבות קודם.')) return;
       if (!confirm('בטוח? הפעולה סופית.')) return;

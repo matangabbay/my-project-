@@ -491,3 +491,11 @@ details.more[open] > summary { margin-bottom: 6px; }
 .switch.on::after { right: 23px; }
 .toast { width: max-content; }
 .toast > span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* ===== גרסה 1.6 – שני טיימרים ===== */
+.timerbar-inner + .timerbar-inner { margin-top: 8px; }
+.tchoice { display: flex; align-items: center; gap: 12px; padding: 12px 14px; }
+.tchoice .tc-main { flex: 1; min-width: 0; }
+.tchoice .tc-name { font-weight: 600; overflow-wrap: anywhere; }
+.tchoice .tc-time { color: var(--go); font-weight: 700; font-size: 18px; }
+.big-caption .small { margin-top: 4px; }

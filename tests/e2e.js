@@ -141,7 +141,10 @@ const day = (n) => { const d = new Date(Date.now() + n * 864e5); return `${d.get
       await p.waitForTimeout(100);
     }
     check('נוספו משימות', (await data()).tasks.length === 2);
+    check('לכל משימה חדשה נשמר תאריך פתיחה', (await data()).tasks.every((x) => x.createdAt > Date.now() - 600000));
+    check('בשורת המשימה מופיע "נפתחה היום"', (await p.textContent('.trow:has-text("הסכם") .t-meta')).includes('נפתחה היום'));
     await p.click('.trow:has-text("הסכם") .t-name');
+    check('בחלון המשימה מופיע מתי נפתחה', (await p.textContent('#sheet .opened-line')).includes('נפתחה ב'));
     await p.fill('input[name=subName]', 'טיוטה'); await p.press('input[name=subName]', 'Enter');
     await p.fill('input[name=subName]', 'שליחה'); await p.press('input[name=subName]', 'Enter');
     await p.click('.sub-row:has-text("טיוטה") [data-sub-toggle]');
@@ -217,6 +220,7 @@ const day = (n) => { const d = new Date(Date.now() + n * 864e5); return `${d.get
     });
     d = await p.evaluate(() => S);
     check('נתונים מגרסה ראשונה נטענים ומקבלים סטטוס', d.tasks[0].status === 'done' && d.tasks[1].status === 'todo' && Array.isArray(d.meta.phrases));
+    check('משימה ישנה בלי תאריך פתיחה נטענת בלי שגיאה', d.tasks[0].createdAt === null);
     check('טיימר בפורמט הישן ממשיך לרוץ אחרי העדכון', d.timers.length === 1 && d.timers[0].clientId === 'a' && !!d.timers[0].id);
     check('משימה באיחור מופיעה במסך הראשי', (await p.textContent('.peek')).includes('לטיפול בקרוב'));
 

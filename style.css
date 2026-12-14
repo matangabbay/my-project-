@@ -499,3 +499,7 @@ details.more[open] > summary { margin-bottom: 6px; }
 .tchoice .tc-name { font-weight: 600; overflow-wrap: anywhere; }
 .tchoice .tc-time { color: var(--go); font-weight: 700; font-size: 18px; }
 .big-caption .small { margin-top: 4px; }
+
+/* ===== 1.7: תאריך פתיחת משימה ===== */
+.opened-line { margin: -4px 0 12px; }
+.t-meta .m-opened { color: var(--muted, #8a8f98); }

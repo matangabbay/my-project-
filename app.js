@@ -17,7 +17,7 @@
  */
 
 const STORAGE_KEY = 'work-hours-data-v1';
-const APP_VERSION = '1.6.0';
+const APP_VERSION = '1.7.0';
 
 /* ---------- כלי עזר ---------- */
 const $ = (sel, el = document) => el.querySelector(sel);
@@ -109,6 +109,7 @@ function normalize(d) {
         .map((x) => ({ id: String(x.id), name: x.name, done: !!x.done })),
       due: isDate(t.due) ? t.due : null, dueTime: isTime(t.dueTime) ? t.dueTime : null,
       priority: PRIORITIES[t.priority] ? t.priority : 'normal',
+      createdAt: Number(t.createdAt) > 0 ? Number(t.createdAt) : null,
     }));
   const taskIds = new Set(out.tasks.map((t) => t.id));
   out.entries = (Array.isArray(d.entries) ? d.entries : [])
@@ -231,6 +232,16 @@ function fmtAgo(ms) {
 }
 
 /** שורת מידע קטנה מתחת לשם המשימה – צבע רק כשצריך תשומת לב */
+/** תאריך פתיחה קצר: "היום", "אתמול", "14/12" או "14/12/25" */
+function openedLabel(ts) {
+  const ds = dateStr(new Date(ts));
+  const diff = -daysUntil(ds);
+  if (diff === 0) return 'היום';
+  if (diff === 1) return 'אתמול';
+  const [y, m, d] = ds.split('-');
+  return y === dateStr().slice(0, 4) ? `${d}/${m}` : `${d}/${m}/${y.slice(2)}`;
+}
+
 function taskMeta(t, { showClient = false, sec = null } = {}) {
   const parts = [];
   const c = getClient(t.clientId);
@@ -244,6 +255,7 @@ function taskMeta(t, { showClient = false, sec = null } = {}) {
   if (di) parts.push(`<span class="m-due ${di.cls}">📅 ${esc(di.label)}</span>`);
   if (t.subtasks.length) parts.push(`<span>☑ ${t.subtasks.filter((x) => x.done).length}/${t.subtasks.length}</span>`);
   if (sec) parts.push(`<span class="num">${fmtDur(sec)} ש׳</span>`);
+  if (t.createdAt) parts.push(`<span class="m-opened">נפתחה ${openedLabel(t.createdAt)}</span>`);
   return parts.join('<span class="dot">·</span>');
 }
 
@@ -879,6 +891,9 @@ function openTaskForm(id) {
   if (!t) return;
   const sheet = openSheet(`
     <h2>עריכת משימה</h2>
+    <p class="muted small opened-line">${t.createdAt
+      ? `🗓 נפתחה ב${esc(fmtDay(dateStr(new Date(t.createdAt))))}, ${pad(new Date(t.createdAt).getHours())}:${pad(new Date(t.createdAt).getMinutes())}`
+      : '🗓 תאריך הפתיחה לא ידוע (משימה ישנה)'}</p>
     <form data-form="task">
       <label class="field"><span>שם המשימה</span><input name="name" required value="${esc(t.name)}" autocomplete="off"></label>
       <div class="field"><span class="muted small" style="display:block;margin-bottom:6px">סטטוס</span>
@@ -911,6 +926,7 @@ function openTaskForm(id) {
         <button type="button" class="btn small ghost" data-due="">ללא</button>
       </div>
       <button type="button" class="btn block" data-cal>📅 הוספה ליומן של האייפון (עם תזכורת)</button>
+      <label class="field" style="margin-top:14px"><span>תאריך פתיחה</span><input name="opened" type="date" max="${dateStr()}" value="${t.createdAt ? dateStr(new Date(t.createdAt)) : ''}"></label>
       </details>
       <div class="btn-row" style="margin-top:16px">
         <button type="button" class="btn" data-act="close">ביטול</button>
@@ -963,6 +979,14 @@ function openTaskForm(id) {
     t.priority = form.priority.value || 'normal';
     t.due = form.due.value || null;
     t.dueTime = t.due && form.dueTime.value ? form.dueTime.value : null;
+    // תאריך פתיחה: אם שונה התאריך, שומרים את שעת הפתיחה המקורית
+    const op = form.opened.value;
+    if (op && op !== (t.createdAt ? dateStr(new Date(t.createdAt)) : '')) {
+      const at = parseDate(op);
+      const old = t.createdAt ? new Date(t.createdAt) : null;
+      if (old) at.setHours(old.getHours(), old.getMinutes()); else at.setHours(9, 0);
+      t.createdAt = at.getTime();
+    }
     save();
     return true;
   };
@@ -1160,7 +1184,7 @@ function openEntryForm(id, opts = {}) {
     if (taskId === NEW_TASK) {
       const name = form.newTask.value.trim();
       if (!name) { alert('יש להקליד שם למשימה החדשה'); form.newTask.focus(); return; }
-      created = { id: uid(), clientId: form.client.value, name, status: 'doing', done: false, waitingSince: null, subtasks: [], due: null, dueTime: null, priority: 'normal' };
+      created = { id: uid(), clientId: form.client.value, name, status: 'doing', done: false, waitingSince: null, subtasks: [], due: null, dueTime: null, priority: 'normal', createdAt: Date.now() };
       S.tasks.push(created);
       taskId = created.id;
     }
@@ -1398,7 +1422,7 @@ document.addEventListener('submit', (ev) => {
     ev.preventDefault();
     const name = form.name.value.trim();
     if (!name) return;
-    S.tasks.push({ id: uid(), clientId: form.dataset.client, name, status: 'todo', done: false, waitingSince: null, subtasks: [], due: null, dueTime: null, priority: 'normal' });
+    S.tasks.push({ id: uid(), clientId: form.dataset.client, name, status: 'todo', done: false, waitingSince: null, subtasks: [], due: null, dueTime: null, priority: 'normal', createdAt: Date.now() });
     save(); render();
     setTimeout(() => { const inp = $('form[data-form="add-task"] input'); if (inp) inp.focus(); }, 0);
   }

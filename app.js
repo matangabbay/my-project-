@@ -17,7 +17,7 @@
  */
 
 const STORAGE_KEY = 'work-hours-data-v1';
-const APP_VERSION = '1.7.0';
+const APP_VERSION = '1.8.0';
 
 /* ---------- כלי עזר ---------- */
 const $ = (sel, el = document) => el.querySelector(sel);
@@ -1444,6 +1444,29 @@ window.addEventListener('hashchange', () => { closeSheet(); clientTab = 'tasks';
 document.addEventListener('visibilitychange', () => { if (!document.hidden) { render(); checkForgottenTimer(); } });
 // אם הנתונים השתנו בלשונית אחרת
 window.addEventListener('storage', (ev) => { if (ev.key === STORAGE_KEY) { S = load(); render(); } });
+
+/* ---------- הדגשה בלחיצה ----------
+   מוסיף .pressed לכפתור שנלחץ, ומשאיר אותו לפחות 150ms כדי שגם הקשה מהירה תיראה. */
+const PRESSABLE = 'button, .btn, a, summary, [data-act], .seg label, .crow, .tchoice';
+let pressedEl = null, pressedAt = 0;
+function releasePress() {
+  const el = pressedEl; if (!el) return;
+  pressedEl = null;
+  setTimeout(() => el.classList.remove('pressed'), Math.max(0, 150 - (Date.now() - pressedAt)));
+}
+document.addEventListener('pointerdown', (ev) => {
+  const el = ev.target.closest(PRESSABLE);
+  if (!el || el.disabled) return;
+  releasePress();
+  pressedEl = el; pressedAt = Date.now();
+  el.classList.add('pressed');
+}, { passive: true });
+['pointerup', 'pointercancel', 'dragstart'].forEach((t) => document.addEventListener(t, releasePress, { passive: true }));
+document.addEventListener('pointermove', (ev) => {
+  // אם האצבע יצאה מהכפתור (למשל בגלילה) – מבטלים את ההדגשה
+  if (pressedEl && !pressedEl.contains(document.elementFromPoint(ev.clientX, ev.clientY))) releasePress();
+}, { passive: true });
+document.addEventListener('touchstart', () => {}, { passive: true }); // מפעיל :active בספארי
 
 /* ---------- הפעלה ---------- */
 render();

@@ -229,6 +229,16 @@ const day = (n) => { const d = new Date(Date.now() + n * 864e5); return `${d.get
     await p.reload(); await p.waitForTimeout(400);
     check('אחרי 9 שעות האפליקציה שואלת אם שכחת לעצור', !!(await p.$('text=שכחתם לעצור')));
 
+    // הדגשה בלחיצה
+    await p.evaluate(() => closeSheet());
+    await go('#/');
+    const btn = await p.$('.btn.primary, .tabbar a');
+    const box = await btn.boundingBox();
+    await p.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await p.mouse.down();
+    check('כפתור מודגש בזמן לחיצה', await btn.evaluate((e) => e.classList.contains('pressed')));
+    await p.mouse.up(); await p.waitForTimeout(300);
+    check('ההדגשה נעלמת אחרי שעוזבים', !(await btn.evaluate((e) => e.classList.contains('pressed'))));
     check('אין שגיאות JavaScript', errors.length === 0, errors.join(' | '));
   } catch (err) {
     failures.push('הבדיקה נעצרה באמצע');

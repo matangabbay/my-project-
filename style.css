@@ -503,3 +503,26 @@ details.more[open] > summary { margin-bottom: 6px; }
 /* ===== 1.7: תאריך פתיחת משימה ===== */
 .opened-line { margin: -4px 0 12px; }
 .t-meta .m-opened { color: var(--muted, #8a8f98); }
+
+/* ===== 1.8: הדגשה בלחיצה על כל כפתור ===== */
+/* הקלאס .pressed נוסף ב-JS בזמן הלחיצה (באייפון :active לא אמין) */
+button, .btn, a, summary, [data-act], .seg span {
+  transition: transform .12s ease, filter .12s ease, background-color .12s ease, opacity .12s ease;
+}
+.pressed { transition: none !important; }
+button.pressed, .btn.pressed, .tabbar a.pressed, .x-btn.pressed {
+  transform: scale(.95); filter: brightness(.88);
+}
+.seg label.pressed span { transform: scale(.95); background: var(--press-bg); }
+.crow.pressed, .t-main.pressed, .tchoice.pressed, summary.pressed, .info-row.pressed,
+.resume.pressed, .peek.pressed, [data-act].pressed:not(button) { background-color: var(--press-bg); }
+.crow:has(> a.pressed) { background-color: var(--press-bg); }
+.t-main.pressed { border-radius: 10px; }
+:root { --press-bg: #2563eb1f; }
+@media (prefers-color-scheme: dark) {
+  :root { --press-bg: #60a5fa2e; }
+  button.pressed, .btn.pressed, .tabbar a.pressed, .x-btn.pressed { filter: brightness(1.25); }
+}
+@media (prefers-reduced-motion: reduce) {
+  button.pressed, .btn.pressed, .tabbar a.pressed, .seg label.pressed span { transform: none; }
+}
